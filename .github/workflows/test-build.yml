@@ -54,4 +54,4 @@ jobs:
           workspaces: src-tauri
       - name: Test the MCP server, tunnel and wake-ups
         working-directory: src-tauri
-        run: cargo test -p comail-core --lib --locked mcp::
+        run: "cargo test -p comail-core --lib --locked mcp::"
