@@ -22,25 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
-            runner: ubuntu-22.04
-            args: "--bundles deb,appimage"
-          - name: macos-universal
-            # macOS 26 image: its Xcode SDK ships FoundationModels, which the
-            # Apple Intelligence provider is compiled against. The Intel image:
-            # GitHub's arm64 macOS pool ran out of capacity and cancelled the
-            # v0.2.50 build three times ("job was not acquired by Runner").
-            # The universal build cross-compiles both architectures (Rust and
-            # the Swift shim pass explicit targets), so the host arch doesn't
-            # matter.
-            runner: macos-26-intel
-            # `app` produces Slim Email.app plus the .app.tar.gz updater artifact;
-            # without an explicit list the config's Linux-only targets apply
-            # and macOS bundles nothing.
-            # The --config overlay comes from scripts/macos-app-icon.sh (step
-            # below): tauri-bundler can't run actool on Icon.icon reliably, so
-            # the icon is precompiled and shipped as Assets.car.
-            args: "--target universal-apple-darwin --bundles app,dmg --config src-tauri/gen/app-icon/tauri.icon.conf.json"
+          # Windows only: this fork ships no macOS or Linux builds.
           - name: windows-x64
             runner: windows-latest
             # NSIS setup.exe only: one installer per OS keeps the release
@@ -163,16 +145,14 @@ jobs:
             ### What's changed
             ${{ steps.changelog.outputs.body }}
 
-            Full release notes: [CHANGELOG.md](https://github.com/NextOSP/comail/blob/${{ github.ref_name }}/CHANGELOG.md)
+            Full release notes: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
 
             ### Downloads
-            - **macOS**: `Slim.Email_x.y.z_universal.dmg` (Apple Silicon + Intel)
             - **Windows**: `Slim.Email_x.y.z_x64-setup.exe`
-            - **Linux**: `Slim.Email_x.y.z_amd64.AppImage` or `.deb`
 
             Slim Email was called Comail until 0.2.68.
 
-            The remaining files (`latest.json`, `.app.tar.gz`) power the built-in auto-updater; installed apps update themselves.
+            `latest.json` powers the built-in auto-updater; installed apps update themselves.
           # Publish immediately instead of leaving an unpublished draft that a
           # human must click "Publish" on. The human-review checkpoint for the
           # signing key is the `environment: release` gate above (required
@@ -182,36 +162,16 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-  # Each build above adds its platforms to latest.json and uploads it again,
-  # so two builds that finish together can drop each other's entries (v0.2.55
-  # shipped without Windows). Once every build is done, rebuild latest.json
-  # from each installer's .sig file, then delete the .sig files: users only
-  # need one installer per OS, and the updater reads each signature from
-  # latest.json. latest.json and the .app.tar.gz updater payload must stay.
+  # The updater reads the signature from latest.json, so the separate .sig
+  # file is not needed on the release page.
   tidy-assets:
-    name: Rebuild latest.json and tidy assets
+    name: Tidy assets
     needs: release
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-
-      - name: Rebuild latest.json from every platform's signature
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/release"
-          gh release download "$TAG" --repo "$REPO" --dir "$dir" \
-            --pattern latest.json --pattern '*.sig'
-          gh release view "$TAG" --repo "$REPO" --json assets > "$dir/assets.json"
-          node scripts/updater-manifest.mjs "$dir"
-          gh release upload "$TAG" "$dir/latest.json" --repo "$REPO" --clobber
-
       - name: Delete detached signature files
         env:
           GH_TOKEN: ${{ github.token }}

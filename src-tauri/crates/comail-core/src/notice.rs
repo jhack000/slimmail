@@ -8,15 +8,11 @@ use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 
-/// Where the notice lives, tried in order. The repository is moving from
-/// NextOSP/comail to DeanOpen/slimemail: until it does, the new address
-/// answers 404 and the old one has the file; after the move the new one
-/// answers and the old one redirects to it (the client follows https
-/// redirects). Keep the same list as the updater endpoints in tauri.conf.json.
-pub const NOTICE_URLS: [&str; 2] = [
-    "https://raw.githubusercontent.com/DeanOpen/slimemail/master/NOTIFICATION.md",
-    "https://raw.githubusercontent.com/NextOSP/comail/master/NOTIFICATION.md",
-];
+/// Where the notice lives, tried in order. This fork reads only its own, never
+/// the original project's. Keep the same repository as the updater endpoint in
+/// tauri.conf.json.
+pub const NOTICE_URLS: [&str; 1] =
+    ["https://raw.githubusercontent.com/jhack000/slimmail/master/NOTIFICATION.md"];
 
 /// A notice is a few lines; anything bigger is not one.
 const MAX_BYTES: usize = 16 * 1024;
