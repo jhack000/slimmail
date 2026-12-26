@@ -53,6 +53,8 @@ pub struct DecisionConfig {
     /// Restrict OpenRouter routing to zero-data-retention providers (ignored
     /// for other endpoints).
     pub zero_retention: bool,
+    /// As in [`super::AiConfig`], for `url`.
+    pub trusted_certificate: Option<String>,
     pub usage_sink: Option<std::sync::Arc<dyn Fn(super::AiUsage) + Send + Sync>>,
 }
 
@@ -243,6 +245,7 @@ pub async fn decide(
         &cfg.url,
         "POST",
         &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
         Some(serde_json::to_string(&body)?),
         30,
     )

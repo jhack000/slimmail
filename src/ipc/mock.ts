@@ -1989,6 +1989,7 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   undoSendSeconds: 10,
   loadRemoteImages: false,
   aiBaseUrl: "https://openrouter.ai/api/v1",
+  aiCertificates: {},
   aiZeroRetention: true,
   aiModel: "mock/gpt",
   aiModelInstant: "",
@@ -4977,6 +4978,12 @@ export async function mockInvoke(
           [created.keyword]: String(a.description).trim(),
         };
       return delay({ ...created });
+    }
+
+    case "ai_read_certificate": {
+      const { pem } = args as { pem: string };
+      if (!pem.includes("-----BEGIN CERTIFICATE-----")) throw new Error("no PEM certificate found");
+      return delay({ certificate: pem, fingerprint: Array(32).fill("5A").join(":") });
     }
 
     case "ai_list_models":

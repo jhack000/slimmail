@@ -586,6 +586,7 @@ pub fn run() {
             commands::ai_status,
             commands::latest_verification_code,
             commands::ai_list_models,
+            commands::ai_read_certificate,
             commands::ai_usage_stats,
             commands::email_stats,
             commands::ai_plan_automation,

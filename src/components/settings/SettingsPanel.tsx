@@ -29,6 +29,8 @@ import { normalizeSyncStatus } from "../../lib/syncStatus";
 import { inboxTabOrder } from "../../lib/splitOrder";
 import { EMBEDDING_MODELS, modelDownloadNeeded, modelPhase } from "../../lib/embeddingModels";
 import { queryClient } from "../../queries/client";
+import { certificateHost } from "../../lib/aiCertificate";
+import { AiCertificate } from "./AiCertificate";
 import { updateSettings } from "../../queries/settings";
 import { clearRecentSearches } from "../../lib/recentSearches";
 import {
@@ -148,6 +150,7 @@ const DEFAULT_SETTINGS: Settings = {
   undoSendSeconds: 10,
   loadRemoteImages: false,
   aiBaseUrl: "",
+  aiCertificates: {},
   aiZeroRetention: true,
   aiModel: "",
   aiModelInstant: "",
@@ -2867,6 +2870,15 @@ function AiSection({
                       className={`${inputCls} !w-full`}
                     />
                     <span className={a.fieldHint}>{t("settings:ai.endpointHint")}</span>
+                  </div>
+                </div>
+              )}
+
+              {!onDevice && presetId === "custom" && certificateHost(settings.aiBaseUrl) && (
+                <div className={a.field}>
+                  <span className={a.fieldLabel}>{t("settings:ai.certificate.label")}</span>
+                  <div className={a.fieldControl}>
+                    <AiCertificate settings={settings} url={settings.aiBaseUrl} />
                   </div>
                 </div>
               )}

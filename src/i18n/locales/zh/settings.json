@@ -310,6 +310,16 @@
       "noModel": "未选择模型"
     },
     "endpointHint": "任何兼容 OpenAI 的 URL。本地服务器无需 API 密钥。",
+    "certificate": {
+      "label": "服务器证书",
+      "choose": "选择文件…",
+      "replace": "更换…",
+      "remove": "移除",
+      "removeConfirm": "移除证书？",
+      "fingerprint": "SHA-256 指纹",
+      "hint": "仅当 {{host}} 使用自己的证书颁发机构（例如家用服务器）时才需要。请选择该机构的根证书（.crt 或 .pem）。它只对 {{host}} 受信任。",
+      "savedHint": "{{host}} 只接受由该机构签发的证书，且该机构在其他任何地方都不受信任。请核对指纹是否与服务器上的一致。"
+    },
     "modelsAvailableShort": "有 {{n}} 个模型可用，输入即可搜索。",
     "keyStored": "已保存在系统钥匙串中",
     "replaceKey": "更换",

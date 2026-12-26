@@ -11,6 +11,10 @@ Installers for every release are on the
 
 ### Added
 
+- **AI servers with their own certificate authority.** For a custom AI or
+  decision endpoint, choose the authority's certificate in Settings > AI. It is
+  trusted for that server only, and the server's name and dates are still
+  checked.
 - **ChatGPT can hear when new mail arrives.** Set up the built-in tunnel in
   Settings > AI clients (MCP) > ChatGPT tunnel, then ask ChatGPT something like
   "Tell me here when new mail arrives." It uses OpenAI's Secure MCP Tunnel, so

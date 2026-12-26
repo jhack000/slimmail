@@ -932,6 +932,12 @@ pub async fn ai_list_models(state: State<'_, AppState>) -> CmdResult<Vec<String>
     state.core.ai_list_models().await.map_err(err)
 }
 
+/// Check a certificate file before it is trusted for an AI server.
+#[tauri::command]
+pub fn ai_read_certificate(pem: String) -> CmdResult<comail_core::models::TrustedCertificate> {
+    comail_core::read_certificate(&pem).map_err(err)
+}
+
 #[tauri::command]
 pub async fn ai_usage_stats(state: State<'_, AppState>) -> CmdResult<AiUsageStats> {
     state.core.ai_usage_stats().await.map_err(err)

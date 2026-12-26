@@ -86,6 +86,8 @@ impl Kind {
 
 /// Settings keys (camelCase, as serialized) that never leave this machine.
 const NEVER_EXPORT: &[&str] = &[
+    // Whom to trust is decided on this computer, never by a file.
+    "aiCertificates",
     "signatures",
     "signatureList",
     "signatureDefaults",

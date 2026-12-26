@@ -20,6 +20,7 @@ pub mod graph;
 pub mod graphcal;
 pub mod imap;
 mod mail_tls;
+pub use mail_tls::read_certificate;
 pub mod mcp;
 pub mod mime;
 pub mod models;
@@ -3435,6 +3436,7 @@ impl Core {
             api_key,
             language: ai::ui_language_name(&settings.language).map(str::to_string),
             zero_retention: settings.ai_zero_retention,
+            trusted_certificate: settings.ai_certificate_for(&settings.ai_base_url),
             usage_sink: self.usage_sink(scenario),
         })
     }
@@ -3539,6 +3541,7 @@ impl Core {
         let model = ep.model.trim();
         Some(dec::DecisionConfig {
             provider: ep.provider.clone(),
+            trusted_certificate: settings.ai_certificate_for(&url),
             url,
             model: if model.is_empty() {
                 default_model.to_string()
@@ -3687,7 +3690,8 @@ impl Core {
         let api_key = credentials::load_async(0, Slot::AiApiKey)
             .await
             .unwrap_or_default();
-        ai::list_models(&settings.ai_base_url, &api_key).await
+        let trusted = settings.ai_certificate_for(&settings.ai_base_url);
+        ai::list_models(&settings.ai_base_url, &api_key, trusted.as_deref()).await
     }
 
     /// Parse a natural-language palette query ("meeting tomorrow 8pm ...")

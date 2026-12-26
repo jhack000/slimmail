@@ -136,6 +136,41 @@ pub(crate) fn connector(trusted_certificate: Option<&str>) -> Result<Connector> 
     }
 }
 
+/// Accepts only servers whose certificate the authority in `pem` issued: the
+/// public authorities don't count here. Name and dates are checked as always.
+pub(crate) fn connector_trusting(pem: &str) -> Result<TlsConnector> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in certificates(pem)? {
+        roots
+            .add(certificate)
+            .map_err(|_| CoreError::Tls("invalid trust certificate".into()))?;
+    }
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+/// Check a certificate the user picked, and describe it so they can compare it
+/// with what the server's owner says it should be.
+pub fn read_certificate(pem: &str) -> Result<crate::models::TrustedCertificate> {
+    use sha2::{Digest, Sha256};
+    let fingerprint = certificates(pem)?
+        .iter()
+        .map(|der| {
+            let digest = Sha256::digest(der.as_ref());
+            let bytes: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
+            bytes.join(":")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(crate::models::TrustedCertificate {
+        certificate: certificate_bundle_for_storage(pem)?,
+        fingerprint,
+    })
+}
+
 /// Public certificates only. Bound pasted input before decoding it.
 pub(crate) fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     if pem.len() > 64 * 1024 || pem.contains("PRIVATE KEY-----") {

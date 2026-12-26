@@ -592,6 +592,8 @@ export interface Settings {
   undoSendSeconds: number;
   loadRemoteImages: boolean;
   aiBaseUrl: string;
+  /** Own certificate authorities of AI servers, by `URL.host`. */
+  aiCertificates: Record<string, TrustedCertificate>;
   /** OpenRouter only: route chat and decision requests to zero-data-retention
    *  providers that don't collect prompts. */
   aiZeroRetention: boolean;
@@ -1501,6 +1503,14 @@ export interface WakeSubscription {
   expiresAt: number;
 }
 
+/** A certificate authority trusted for one AI server. */
+export interface TrustedCertificate {
+  /** PEM. */
+  certificate: string;
+  /** SHA-256, one line per certificate. */
+  fingerprint: string;
+}
+
 export interface WakeDelivery {
   at: number;
   /** sent: ChatGPT accepted it; confirmed: the woken chat dealt with it;
@@ -1835,6 +1845,8 @@ export interface Commands {
     maxAgeMinutes?: number;
   }): Promise<VerificationCode | null>;
   /** Model ids from the endpoint's GET /models (OpenAI-compatible). */
+  /** Check a certificate file (PEM) before trusting it for an AI server. */
+  ai_read_certificate(args: { pem: string }): Promise<TrustedCertificate>;
   ai_list_models(args: Record<string, never>): Promise<string[]>;
   ai_usage_stats(args: Record<string, never>): Promise<AiUsageStats>;
   email_stats(args: Record<string, never>): Promise<EmailStats>;

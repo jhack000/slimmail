@@ -310,6 +310,16 @@
       "noModel": "Chưa chọn mô hình"
     },
     "endpointHint": "Bất kỳ URL tương thích OpenAI. Máy chủ cục bộ không cần khóa API.",
+    "certificate": {
+      "label": "Chứng chỉ máy chủ",
+      "choose": "Chọn tệp…",
+      "replace": "Thay thế…",
+      "remove": "Gỡ",
+      "removeConfirm": "Gỡ chứng chỉ?",
+      "fingerprint": "Dấu vân tay SHA-256",
+      "hint": "Chỉ cần nếu {{host}} dùng tổ chức cấp chứng chỉ riêng, như máy chủ tại nhà. Hãy chọn chứng chỉ gốc của tổ chức đó (.crt hoặc .pem). Chỉ được tin cậy cho {{host}}.",
+      "savedHint": "Với {{host}}, chỉ chấp nhận chứng chỉ do tổ chức này cấp, và tổ chức này không được tin cậy ở nơi nào khác. Hãy kiểm tra dấu vân tay có khớp với trên máy chủ không."
+    },
     "modelsAvailableShort": "Có {{n}} mô hình. Gõ để tìm.",
     "keyStored": "Đã lưu trong Keychain của hệ thống",
     "replaceKey": "Thay",

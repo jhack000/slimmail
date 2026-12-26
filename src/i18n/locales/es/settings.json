@@ -310,6 +310,16 @@
       "noModel": "Sin modelo elegido"
     },
     "endpointHint": "Cualquier URL compatible con OpenAI. Los servidores locales no necesitan clave.",
+    "certificate": {
+      "label": "Certificado del servidor",
+      "choose": "Elegir archivo…",
+      "replace": "Reemplazar…",
+      "remove": "Quitar",
+      "removeConfirm": "¿Quitar el certificado?",
+      "fingerprint": "Huella SHA-256",
+      "hint": "Solo hace falta si {{host}} usa su propia autoridad de certificación, como un servidor doméstico. Elige el certificado raíz de esa autoridad (.crt o .pem). Solo se confía en él para {{host}}.",
+      "savedHint": "Para {{host}} solo se aceptan certificados de esta autoridad, y no se confía en ella para nada más. Comprueba que la huella coincide con la del servidor."
+    },
     "modelsAvailableShort": "{{n}} modelos disponibles. Escribe para buscar.",
     "keyStored": "Guardada en el llavero del sistema",
     "replaceKey": "Cambiar",

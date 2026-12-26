@@ -8,9 +8,11 @@ import type {
   DecisionTestResult,
   Settings,
 } from "../../ipc/types";
+import { certificateHost } from "../../lib/aiCertificate";
 import { queryClient } from "../../queries/client";
 import { useAiStatus } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
+import { AiCertificate } from "./AiCertificate";
 import { FxInput, useBetaUi } from "./betaKit";
 import { DropdownMenu } from "../kit/dropdown-menu/dropdown-menu";
 import { Icon } from "../ui/Icon";
@@ -174,6 +176,7 @@ export function DecisionSettings({
               <EndpointRow
                 key={i}
                 index={i}
+                settings={settings}
                 ep={ep}
                 count={chain.length}
                 result={results?.[i]}
@@ -292,6 +295,7 @@ export function ConfidenceSlider({
 
 function EndpointRow({
   index,
+  settings,
   ep,
   count,
   result,
@@ -300,6 +304,7 @@ function EndpointRow({
   onMove,
 }: {
   index: number;
+  settings: Settings;
   ep: DecisionEndpoint;
   count: number;
   result?: DecisionTestResult;
@@ -416,6 +421,13 @@ function EndpointRow({
                 />
               </div>
             </div>
+          </div>
+        )}
+
+        {ep.provider === "custom" && certificateHost(ep.baseUrl) && (
+          <div className={a.epField}>
+            <span className={a.caption}>{t("settings:ai.certificate.label")}</span>
+            <AiCertificate settings={settings} url={ep.baseUrl} />
           </div>
         )}
 

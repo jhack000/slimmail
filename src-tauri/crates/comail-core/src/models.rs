@@ -1215,6 +1215,11 @@ pub struct Settings {
     pub ai_zero_retention: bool,
     #[serde(default = "default_ai_model")]
     pub ai_model: String,
+    /// Certificate authorities to trust for AI servers that are not certified by
+    /// a public one, by `host[:port]` as in the server's https URL. Each holds
+    /// for that server only, for chat and decision models alike.
+    #[serde(default)]
+    pub ai_certificates: std::collections::BTreeMap<String, TrustedCertificate>,
     /// Per-tier model ids, all sharing `ai_base_url` + the stored API key. An
     /// empty tier falls back to `ai_model`, so existing single-model setups keep
     /// working until tiers are configured.
@@ -1657,6 +1662,32 @@ fn default_account_marker() -> String {
 fn default_hour_cycle() -> String {
     "auto".into()
 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedCertificate {
+    /// PEM; may hold several.
+    pub certificate: String,
+    /// SHA-256 of each, one per line, to compare by eye.
+    pub fingerprint: String,
+}
+
+impl Settings {
+    /// The authority to trust for the AI server at `url`, if it has its own.
+    pub(crate) fn ai_certificate_for(&self, url: &str) -> Option<String> {
+        let url = url::Url::parse(url.trim()).ok()?;
+        if url.scheme() != "https" {
+            return None;
+        }
+        // `port` leaves out the default one, like `URL.host` in the frontend.
+        let host = match (url.host_str()?, url.port()) {
+            (host, Some(port)) => format!("{host}:{port}"),
+            (host, None) => host.to_string(),
+        };
+        let found = self.ai_certificates.get(&host)?;
+        Some(found.certificate.clone())
+    }
+}
+
 fn default_ai_base_url() -> String {
     crate::ai::DEFAULT_BASE_URL.into()
 }
@@ -1721,6 +1752,7 @@ impl Default for Settings {
             undo_send_seconds: 10,
             load_remote_images: false,
             ai_base_url: default_ai_base_url(),
+            ai_certificates: Default::default(),
             ai_zero_retention: true,
             ai_model: default_ai_model(),
             ai_model_instant: String::new(),

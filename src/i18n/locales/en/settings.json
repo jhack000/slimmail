@@ -311,6 +311,16 @@
       "noModel": "No model chosen"
     },
     "endpointHint": "Any OpenAI-compatible URL. Local servers need no API key.",
+    "certificate": {
+      "label": "Server certificate",
+      "choose": "Choose file…",
+      "replace": "Replace…",
+      "remove": "Remove",
+      "removeConfirm": "Remove certificate?",
+      "fingerprint": "SHA-256 fingerprint",
+      "hint": "Only needed if {{host}} uses its own certificate authority, like a home server. Choose that authority's root certificate (.crt or .pem). It is trusted for {{host}} only.",
+      "savedHint": "Only certificates from this authority are accepted for {{host}}, and it is trusted nowhere else. Check that the fingerprint matches the one on the server."
+    },
     "modelsAvailableShort": "{{n}} models available. Type to search.",
     "keyStored": "Saved in the system keychain",
     "replaceKey": "Replace",

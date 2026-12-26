@@ -37,6 +37,7 @@ fn write_blocked(key: &str) -> Option<&'static str> {
         // Where AI requests go carries the stored API key and mail content;
         // undo delay, remote images and code copying are safety switches.
         "aiBaseUrl"
+            | "aiCertificates"
             | "aiZeroRetention"
             | "decisionProvider"
             | "decisionBaseUrl"

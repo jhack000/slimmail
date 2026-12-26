@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub mod apple;
 pub mod decisions;
 pub mod search_filter;
+#[cfg(test)]
+mod tls_tests;
 
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const DEFAULT_MODEL: &str = "openai/gpt-6-luna";
@@ -30,6 +32,9 @@ pub struct AiConfig {
     /// don't collect prompts (see [`apply_openrouter_privacy`]). No effect on
     /// other endpoints.
     pub zero_retention: bool,
+    /// PEM of the certificate authority to trust for `base_url`, instead of
+    /// the public ones (`Settings::ai_certificate_for`).
+    pub trusted_certificate: Option<String>,
     pub usage_sink: Option<Arc<dyn Fn(AiUsage) + Send + Sync>>,
 }
 
@@ -520,6 +525,29 @@ async fn connect_endpoint(host: &str, port: u16) -> Result<tokio::net::TcpStream
         .map_err(|e| CoreError::Network(format!("couldn't reach AI endpoint {host}:{port}: {e}")))
 }
 
+/// TLS to the AI endpoint. With `trusted` (PEM) only certificates from that
+/// authority are accepted, and the name and dates are checked as always.
+async fn connect_tls(
+    host: &str,
+    tcp: tokio::net::TcpStream,
+    trusted: Option<&str>,
+) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    let connector = match trusted {
+        Some(pem) => crate::mail_tls::connector_trusting(pem)?,
+        None => crate::imap::tls_connector(),
+    };
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|e| CoreError::Tls(e.to_string()))?;
+    connector.connect(name, tcp).await.map_err(|e| {
+        let hint = if trusted.is_none() && e.to_string().contains("UnknownIssuer") {
+            ". If this server has its own certificate authority, add its certificate in Settings > AI"
+        } else {
+            ""
+        };
+        CoreError::Tls(format!("{host}: {e}{hint}"))
+    })
+}
+
 /// `Host` header value: the port is included only when it isn't the scheme default.
 fn host_header(host: &str, port: u16, https: bool) -> String {
     if port == if https { 443 } else { 80 } {
@@ -577,6 +605,7 @@ pub(crate) async fn http_request(
     url: &str,
     method: &str,
     bearer: &str,
+    trusted: Option<&str>,
     payload: Option<String>,
     timeout_secs: u64,
 ) -> Result<String> {
@@ -591,13 +620,7 @@ pub(crate) async fn http_request(
 
     let tcp = connect_endpoint(&host, port).await?;
     let raw = if https {
-        let connector = crate::imap::tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.clone())
-            .map_err(|e| CoreError::Tls(e.to_string()))?;
-        let stream = connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| CoreError::Tls(e.to_string()))?;
+        let stream = connect_tls(&host, tcp, trusted).await?;
         read_all(stream, &req, timeout_secs).await?
     } else {
         read_all(tcp, &req, timeout_secs).await?
@@ -606,12 +629,25 @@ pub(crate) async fn http_request(
     parse_response(&raw)
 }
 
-async fn http_post_json(url: &str, bearer: &str, body: &serde_json::Value) -> Result<String> {
-    http_request(url, "POST", bearer, Some(serde_json::to_string(body)?), 120).await
+async fn http_post_json(
+    url: &str,
+    bearer: &str,
+    trusted: Option<&str>,
+    body: &serde_json::Value,
+) -> Result<String> {
+    http_request(
+        url,
+        "POST",
+        bearer,
+        trusted,
+        Some(serde_json::to_string(body)?),
+        120,
+    )
+    .await
 }
 
-async fn http_get_json(url: &str, bearer: &str) -> Result<String> {
-    http_request(url, "GET", bearer, None, 30).await
+async fn http_get_json(url: &str, bearer: &str, trusted: Option<&str>) -> Result<String> {
+    http_request(url, "GET", bearer, trusted, None, 30).await
 }
 
 /// Model tags: `:suffix` routing hints on a model id, in OpenRouter's style
@@ -696,12 +732,16 @@ fn request_body(cfg: &AiConfig, mut body: serde_json::Value) -> serde_json::Valu
 
 /// Model ids from the endpoint's `GET /models` (OpenAI-compatible).
 /// Works without a key on OpenRouter; other endpoints may require one.
-pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>> {
+pub async fn list_models(
+    base_url: &str,
+    api_key: &str,
+    trusted: Option<&str>,
+) -> Result<Vec<String>> {
     if apple::is_apple(base_url) {
         return Ok(vec![apple::MODEL_ID.to_string()]);
     }
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let raw = http_get_json(&url, api_key).await?;
+    let raw = http_get_json(&url, api_key, trusted).await?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|_| CoreError::Other("unparseable models response".into()))?;
     let mut ids: Vec<String> = parsed["data"]
@@ -779,7 +819,13 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(out: &str) -> Option<T> {
 
 async fn chat_completion(cfg: &AiConfig, body: serde_json::Value) -> Result<String> {
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let raw = http_post_json(&url, &cfg.api_key, &body).await?;
+    let raw = http_post_json(
+        &url,
+        &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
+        &body,
+    )
+    .await?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|_| CoreError::Other("unparseable ai response".into()))?;
     if let Some(err) = parsed.get("error") {
@@ -799,12 +845,13 @@ async fn chat_completion(cfg: &AiConfig, body: serde_json::Value) -> Result<Stri
 async fn stream_split(
     url: &str,
     api_key: &str,
+    trusted: Option<&str>,
     body: &serde_json::Value,
     on_answer: &mut (dyn FnMut(&str) + Send),
     on_reasoning: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(String, String)> {
     let mut filter = ReasoningFilter::default();
-    http_post_sse(url, api_key, body, &mut |chunk| {
+    http_post_sse(url, api_key, trusted, body, &mut |chunk| {
         let Some(tok) = chunk["choices"][0]["delta"]["content"].as_str() else {
             return;
         };
@@ -835,8 +882,15 @@ pub async fn chat_stream(
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let body = request_body(cfg, json!({ "messages": messages.clone(), "stream": true }));
     let mut noop = |_: &str| {};
-    let (full, _reasoning) =
-        stream_split(&url, &cfg.api_key, &body, &mut on_delta, &mut noop).await?;
+    let (full, _reasoning) = stream_split(
+        &url,
+        &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
+        &body,
+        &mut on_delta,
+        &mut noop,
+    )
+    .await?;
     if !full.trim().is_empty() {
         record_usage(cfg, &body, None, &full);
         return Ok(full);
@@ -897,7 +951,13 @@ pub async fn chat_tools(
         cfg,
         json!({ "messages": messages, "tools": tools, "tool_choice": "auto" }),
     );
-    let raw = http_post_json(&url, &cfg.api_key, &body).await?;
+    let raw = http_post_json(
+        &url,
+        &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
+        &body,
+    )
+    .await?;
     let parsed: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|_| CoreError::Other("unparseable ai response".into()))?;
     if let Some(err) = parsed.get("error") {
@@ -956,45 +1016,52 @@ pub async fn chat_tools_stream(
     // (id, name, arguments) per tool-call index, as fragments stream in.
     let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut got_any = false;
-    let streamed = http_post_sse(&url, &cfg.api_key, &body, &mut |chunk| {
-        let delta = &chunk["choices"][0]["delta"];
-        // OpenRouter / DeepSeek-style separate reasoning fields.
-        for key in ["reasoning", "reasoning_content"] {
-            if let Some(r) = delta[key].as_str().filter(|r| !r.is_empty()) {
+    let streamed = http_post_sse(
+        &url,
+        &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
+        &body,
+        &mut |chunk| {
+            let delta = &chunk["choices"][0]["delta"];
+            // OpenRouter / DeepSeek-style separate reasoning fields.
+            for key in ["reasoning", "reasoning_content"] {
+                if let Some(r) = delta[key].as_str().filter(|r| !r.is_empty()) {
+                    got_any = true;
+                    on_reasoning(r);
+                }
+            }
+            if let Some(tok) = delta["content"].as_str().filter(|t| !t.is_empty()) {
                 got_any = true;
-                on_reasoning(r);
+                let d = filter.push(tok);
+                if !d.answer.is_empty() {
+                    on_answer(&d.answer);
+                }
+                if !d.reasoning.is_empty() {
+                    on_reasoning(&d.reasoning);
+                }
             }
-        }
-        if let Some(tok) = delta["content"].as_str().filter(|t| !t.is_empty()) {
-            got_any = true;
-            let d = filter.push(tok);
-            if !d.answer.is_empty() {
-                on_answer(&d.answer);
+            for tc in delta["tool_calls"].as_array().into_iter().flatten() {
+                got_any = true;
+                let i = tc["index"]
+                    .as_u64()
+                    .unwrap_or(calls.len().saturating_sub(1) as u64)
+                    as usize;
+                while calls.len() <= i {
+                    calls.push(Default::default());
+                }
+                let slot = &mut calls[i];
+                if let Some(id) = tc["id"].as_str() {
+                    slot.0 = id.to_string();
+                }
+                if let Some(name) = tc["function"]["name"].as_str() {
+                    slot.1.push_str(name);
+                }
+                if let Some(args) = tc["function"]["arguments"].as_str() {
+                    slot.2.push_str(args);
+                }
             }
-            if !d.reasoning.is_empty() {
-                on_reasoning(&d.reasoning);
-            }
-        }
-        for tc in delta["tool_calls"].as_array().into_iter().flatten() {
-            got_any = true;
-            let i = tc["index"]
-                .as_u64()
-                .unwrap_or(calls.len().saturating_sub(1) as u64) as usize;
-            while calls.len() <= i {
-                calls.push(Default::default());
-            }
-            let slot = &mut calls[i];
-            if let Some(id) = tc["id"].as_str() {
-                slot.0 = id.to_string();
-            }
-            if let Some(name) = tc["function"]["name"].as_str() {
-                slot.1.push_str(name);
-            }
-            if let Some(args) = tc["function"]["arguments"].as_str() {
-                slot.2.push_str(args);
-            }
-        }
-    })
+        },
+    )
     .await;
     match streamed {
         Err(e) if schema_rejected(&e) => {
@@ -1065,8 +1132,15 @@ pub async fn chat_stream_json_split(
     }
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let body = request_body(cfg, json!({ "messages": messages, "stream": true }));
-    let (answer, reasoning) =
-        stream_split(&url, &cfg.api_key, &body, &mut on_answer, &mut on_reasoning).await?;
+    let (answer, reasoning) = stream_split(
+        &url,
+        &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
+        &body,
+        &mut on_answer,
+        &mut on_reasoning,
+    )
+    .await?;
     if !answer.trim().is_empty() || !reasoning.trim().is_empty() {
         record_usage(cfg, &body, None, &format!("{answer}{reasoning}"));
         return Ok((answer, reasoning));
@@ -1075,6 +1149,7 @@ pub async fn chat_stream_json_split(
     let raw = http_post_json(
         &url,
         &cfg.api_key,
+        cfg.trusted_certificate.as_deref(),
         &request_body(cfg, json!({ "messages": messages })),
     )
     .await?;
@@ -1125,6 +1200,7 @@ async fn apple_chat(
 async fn http_post_sse(
     url: &str,
     bearer: &str,
+    trusted: Option<&str>,
     body: &serde_json::Value,
     on_chunk: &mut (dyn FnMut(&serde_json::Value) + Send),
 ) -> Result<()> {
@@ -1139,13 +1215,7 @@ async fn http_post_sse(
     );
     let tcp = connect_endpoint(&host, port).await?;
     if https {
-        let connector = crate::imap::tls_connector();
-        let server_name = rustls::pki_types::ServerName::try_from(host.clone())
-            .map_err(|e| CoreError::Tls(e.to_string()))?;
-        let stream = connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| CoreError::Tls(e.to_string()))?;
+        let stream = connect_tls(&host, tcp, trusted).await?;
         stream_sse(stream, &req, on_chunk).await
     } else {
         stream_sse(tcp, &req, on_chunk).await
@@ -2201,6 +2271,7 @@ mod tests {
             api_key: String::new(),
             language: None,
             zero_retention,
+            trusted_certificate: None,
             usage_sink: None,
         };
         request_body(&cfg, json!({ "messages": [] }))
