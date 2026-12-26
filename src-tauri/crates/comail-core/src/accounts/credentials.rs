@@ -5,7 +5,11 @@ use crate::error::{CoreError, Result};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SERVICE: &str = "comail";
+const SERVICE: &str = if crate::config::TEST_BUILD {
+    "comail-test"
+} else {
+    "comail"
+};
 
 pub enum Slot {
     Password,
@@ -19,6 +23,11 @@ pub enum Slot {
     CarddavPassword,
     /// Bearer token for the local MCP server (stored under account id 0).
     McpToken,
+    /// OpenAI runtime key for the ChatGPT tunnel (account id 0).
+    McpTunnelKey,
+    /// What signs one MCP event subscription's callbacks, by subscription id
+    /// (account id 0).
+    McpEventSecret(String),
     /// OpenRouter decision API key (stored under account id 0). Unset falls
     /// back to [`Slot::AiApiKey`], which is the same OpenRouter key for most setups.
     DecisionApiKey,
@@ -40,6 +49,8 @@ impl Slot {
             Slot::CaldavPassword => "caldav_password",
             Slot::CarddavPassword => "carddav_password",
             Slot::McpToken => "mcp_token",
+            Slot::McpTunnelKey => "mcp_tunnel_key",
+            Slot::McpEventSecret(sub) => return format!("mcp_event_secret:{sub}").into(),
             Slot::DecisionApiKey => "decision_api_key",
             Slot::DecisionOpenAiKey => "decision_api_key_openai",
             Slot::DecisionCustomKey => "decision_api_key_custom",

@@ -1625,6 +1625,35 @@ pub async fn mcp_client_snippet(state: State<'_, AppState>, id: String) -> CmdRe
     state.core.mcp_client_snippet(id).await.map_err(err)
 }
 
+#[tauri::command]
+pub async fn mcp_tunnel_status(
+    state: State<'_, AppState>,
+) -> CmdResult<comail_core::mcp::tunnel::McpTunnelStatus> {
+    state.core.mcp_tunnel_status().await.map_err(err)
+}
+
+/// Store the OpenAI key for the ChatGPT tunnel; empty forgets it. It never
+/// comes back out.
+#[tauri::command]
+pub async fn mcp_tunnel_set_key(state: State<'_, AppState>, key: String) -> CmdResult<()> {
+    state.core.mcp_tunnel_set_key(key).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn mcp_tunnel_install(state: State<'_, AppState>) -> CmdResult<()> {
+    state.core.mcp_tunnel_install().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn mcp_tunnel_restart(state: State<'_, AppState>) -> CmdResult<()> {
+    state.core.mcp_tunnel_restart().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn mcp_end_wake(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.core.mcp_end_wake(id).await.map_err(err)
+}
+
 /// Add comail to an AI client. Deep-link installs (Cursor, VS Code, LM Studio)
 /// are opened here: the core is Tauri-free, and opening from Rust isn't bound
 /// by the webview's opener URL scope.

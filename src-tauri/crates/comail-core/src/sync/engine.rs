@@ -3784,9 +3784,21 @@ pub(crate) async fn store_headers(
                         enqueued_threads.push(thread_id);
                         repo::notifications::enqueue(&tx, msg_id)?;
                     }
+                    let personal = chime_worthy(nm.is_automated, &from_email);
+                    // ChatGPT may have asked to be told. Not worth losing the
+                    // batch over, should it fail.
+                    let arrival = crate::mcp::wake::Arrival {
+                        account_id,
+                        thread_id,
+                        message_id: msg_id,
+                        at: arrival_ms,
+                        personal,
+                    };
+                    if let Err(e) = crate::mcp::wake::queue(&tx, &settings, &arrival) {
+                        tracing::warn!("mcp events: queueing a wake failed: {e}");
+                    }
                     // The audible chime stays human-only regardless of scope.
-                    if chime_worthy(nm.is_automated, &from_email) && !fresh_ids.contains(&thread_id)
-                    {
+                    if personal && !fresh_ids.contains(&thread_id) {
                         tracing::info!(account_id, thread_id, "receive: chime-worthy new mail",);
                         fresh_ids.push(thread_id);
                     }

@@ -8,7 +8,7 @@ mod main_window;
 mod notifications;
 mod tray_badge;
 
-use comail_core::config::Paths;
+use comail_core::config::{Paths, TEST_BUILD};
 use comail_core::Core;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -276,7 +276,11 @@ pub fn run() {
         // (windows/hooks.nsh) relies on this name too.
         .plugin(
             tauri_plugin_autostart::Builder::new()
-                .app_name("Comail")
+                .app_name(if TEST_BUILD {
+                    "Slim Email Test"
+                } else {
+                    "Comail"
+                })
                 .arg(main_window::AUTOSTART_ARG)
                 .build(),
         )
@@ -334,7 +338,9 @@ pub fn run() {
                 // Linux/Windows); bundled installers also declare it via the
                 // deep-link `schemes` in tauri.conf.json.
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
-                let _ = app.deep_link().register("mailto");
+                if !TEST_BUILD {
+                    let _ = app.deep_link().register("mailto");
+                }
                 // macOS delivers links via this callback; on Linux/Windows it
                 // carries cold-start argv links too.
                 let dl_handle = app.handle().clone();
@@ -416,7 +422,11 @@ pub fn run() {
             TrayIconBuilder::with_id(tray_badge::TRAY_ID)
                 .icon(tray_icon)
                 .icon_as_template(cfg!(target_os = "macos"))
-                .tooltip("Slim Email")
+                .tooltip(if TEST_BUILD {
+                    "Slim Email Test"
+                } else {
+                    "Slim Email"
+                })
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -547,6 +557,11 @@ pub fn run() {
             commands::mcp_list_clients,
             commands::mcp_client_snippet,
             commands::mcp_install_client,
+            commands::mcp_tunnel_status,
+            commands::mcp_tunnel_set_key,
+            commands::mcp_tunnel_install,
+            commands::mcp_tunnel_restart,
+            commands::mcp_end_wake,
             commands::list_events,
             commands::events_for_message,
             commands::create_event,
@@ -605,6 +620,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            // The process ends without dropping anything, so the ChatGPT
+            // tunnel's helper is told to stop here.
+            if let tauri::RunEvent::Exit = _event {
+                if let Some(state) = _app.try_state::<AppState>() {
+                    state.core.mcp_tunnel_shutdown();
+                }
+            }
             // macOS reactivation (Dock-icon click, and clicking a notification
             // that activates the app) fires Reopen with the window hidden to the
             // tray - re-show it so the app actually appears.

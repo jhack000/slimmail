@@ -1,6 +1,6 @@
 // Settings > AI clients (MCP): the local MCP server that lets Claude Code,
 // Claude Desktop, Cursor, VS Code, Codex, ChatGPT, ... use the mailbox, plus
-// one-click "Add to <app>" for each client.
+// one-click "Add to <app>" for each client. ChatGPT's tunnel has its own file.
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -21,6 +21,7 @@ import {
 } from "./panelKit";
 import { CLIENT_LOGOS } from "./mcpLogos";
 import { FxInput, FxTextarea } from "./betaKit";
+import { McpTunnelGroup, McpTunnelPermissionsGroup, refreshTunnelStatus } from "./McpTunnelSettings";
 import { updateSettings } from "../../queries/settings";
 
 function useMcpStatus() {
@@ -54,6 +55,7 @@ export function McpSection({ settings }: { settings: Settings }) {
   const save = async (patch: Partial<Settings>) => {
     await updateSettings(patch);
     void queryClient.invalidateQueries({ queryKey: ["mcpStatus"] });
+    refreshTunnelStatus();
     if (patch.mcpEnabled) void queryClient.invalidateQueries({ queryKey: ["mcpToken"] });
   };
 
@@ -227,6 +229,8 @@ export function McpSection({ settings }: { settings: Settings }) {
             </SettingRow>
           </SettingsGroup>
 
+          <McpTunnelGroup settings={settings} />
+          <McpTunnelPermissionsGroup settings={settings} />
           <RulesGroup settings={settings} />
           <ClientsGroup />
           <ActivityGroup />

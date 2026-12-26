@@ -9,6 +9,18 @@ Installers for every release are on the
 
 ## [Unreleased]
 
+### Added
+
+- **ChatGPT can hear when new mail arrives.** Set up the built-in tunnel in
+  Settings > AI clients (MCP) > ChatGPT tunnel, then ask ChatGPT something like
+  "Tell me here when new mail arrives." It uses OpenAI's Secure MCP Tunnel, so
+  your computer gets no public address. Wake-ups carry only ids and a time,
+  never the sender, subject or text. The tunnel has permission
+  switches of its own, all off by default, to let ChatGPT read mail, write
+  drafts and more; mail it reads goes to OpenAI. Slim Email has to be running.
+  See
+  [docs/chatgpt-tunnel.md](https://github.com/NextOSP/comail/blob/master/docs/chatgpt-tunnel.md).
+
 ## [0.2.70] - 2026-12-19
 
 ### Added

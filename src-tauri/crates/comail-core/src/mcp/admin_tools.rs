@@ -340,7 +340,13 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
 }
 
 /// Handle one of this module's tools, or `None` when `name` isn't ours.
-pub(super) async fn call(core: &Core, name: &str, args: &Value) -> Option<ToolResult> {
+/// `permissions` are the settings as they hold for the caller.
+pub(super) async fn call(
+    core: &Core,
+    name: &str,
+    args: &Value,
+    permissions: &Settings,
+) -> Option<ToolResult> {
     let out: std::result::Result<Value, String> = match name {
         "get_settings" => async {
             let mut map = redacted(&core.get_settings().await?)?;
@@ -479,7 +485,7 @@ pub(super) async fn call(core: &Core, name: &str, args: &Value) -> Option<ToolRe
                 .actions
                 .iter()
                 .any(|a| matches!(a.kind.as_str(), "archive" | "trash" | "mark_read" | "star"));
-            if acts && !settings.mcp_allow_actions {
+            if acts && !permissions.mcp_allow_actions {
                 return Err(
                     "this rule would archive, trash, mark or star mail, and actions are turned off. \
                      The user can allow them in Slim Email Settings > AI clients (MCP)."

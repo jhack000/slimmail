@@ -1,0 +1,35 @@
+{
+  "productName": "Slim Email Test",
+  "mainBinaryName": "slim-email-test",
+  "identifier": "com.deanoss.comail.test",
+  "app": {
+    "windows": [
+      {
+        "title": "Slim Email Test",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 480,
+        "visible": false
+      }
+    ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "nsis": {
+        "installerHooks": null
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": []
+      }
+    },
+    "updater": {
+      "endpoints": []
+    }
+  }
+}

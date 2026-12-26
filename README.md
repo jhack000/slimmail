@@ -289,7 +289,7 @@ access token.
 - **One click to add.** Claude Code, Claude Desktop, Cursor, VS Code, Windsurf,
   Codex CLI, Gemini CLI, opencode and LM Studio are set up for you. Zed, Cline,
   Continue, Goose and any other MCP client get a config to paste. ChatGPT
-  connects from the cloud, so it needs a tunnel; Settings has the steps.
+  connects from the cloud, through a built-in tunnel.
 - **You decide what they can do.** Searching and reading are always available
   and drafting is on by default. Organizing mail (archive, label, trash) and
   sending are each off until you turn them on. Sent mail still waits out your
@@ -299,6 +299,12 @@ access token.
   safely, followed by any rules you add in Settings. Ready-made prompts cover
   catching up, triage, finding an email, summarizing a thread, drafting a reply
   and verification codes (in Claude Code: `/mcp__comail__catch_up`).
+- **ChatGPT, told when mail arrives.** Slim Email runs OpenAI's Secure MCP Tunnel
+  for you, so your computer gets no public address. Ask ChatGPT to "tell me here
+  when new mail arrives" and it is woken with the email's id, nothing more. The
+  tunnel has permission switches of its own, all off by default, if you want it
+  to do more; mail it reads goes to OpenAI. See
+  [docs/chatgpt-tunnel.md](docs/chatgpt-tunnel.md).
 - **See what happened.** Every tool call is listed under Recent activity.
 
 Any MCP client can connect to `http://127.0.0.1:47823/mcp` with the header

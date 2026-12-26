@@ -1076,6 +1076,7 @@ dependencies = [
  "idna",
  "keyring",
  "lettre",
+ "libc",
  "mail-builder",
  "mail-parser",
  "native-tls",
@@ -1105,6 +1106,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "webpki-roots 0.26.11",
+ "windows-sys 0.61.2",
  "xattr",
  "zip 9.0.5",
 ]
@@ -7332,6 +7334,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

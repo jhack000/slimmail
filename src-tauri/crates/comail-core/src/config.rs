@@ -1,5 +1,11 @@
 use std::path::PathBuf;
 
+/// Built with `COMAIL_TEST_BUILD` set (.github/workflows/test-build.yml): an
+/// app for trying a change beside the installed Slim Email. It has its own data
+/// folder, keyring entries, MCP port and name in AI apps, so neither touches the
+/// other. `tauri.test-build.conf.json` separates the rest.
+pub const TEST_BUILD: bool = option_env!("COMAIL_TEST_BUILD").is_some();
+
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub data_dir: PathBuf,
@@ -12,7 +18,7 @@ impl Paths {
     pub fn default_dirs() -> Self {
         let data_dir = dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("comail");
+            .join(if TEST_BUILD { "comail-test" } else { "comail" });
         Paths { data_dir }
     }
 

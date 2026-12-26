@@ -699,6 +699,21 @@ export interface Settings {
   mcpAllowCalendar: boolean;
   /** The user's own rules, appended to what MCP clients are told about comail. */
   mcpInstructions: string;
+  /** Run OpenAI's tunnel client so ChatGPT can reach the MCP endpoint. */
+  mcpTunnelEnabled: boolean;
+  /** The tunnel's id on the OpenAI platform (`tunnel_...`), or "". */
+  mcpTunnelId: string;
+  /** ChatGPT may subscribe to be woken when mail arrives. */
+  mcpTunnelEvents: boolean;
+  /** ChatGPT may read mail over the tunnel; off, it is only woken. */
+  mcpTunnelRead: boolean;
+  // What mcpAllow* is for apps on this computer; these need mcpTunnelRead.
+  mcpTunnelDrafts: boolean;
+  mcpTunnelActions: boolean;
+  mcpTunnelPermanentDelete: boolean;
+  mcpTunnelCalendar: boolean;
+  mcpTunnelSettings: boolean;
+  mcpTunnelSend: boolean;
   /** Model tier the AI classifier uses. */
   aiTierCategorize: AiTier;
   /** How mail is translated: the AI model (default), or Apple's on-device
@@ -1459,6 +1474,42 @@ export interface McpInstallResult {
   openUrl: string | null;
 }
 
+/** Everything Settings shows about the ChatGPT tunnel. */
+export interface McpTunnelStatus {
+  /** "setup": switched on, but something it needs is missing. */
+  state: "off" | "setup" | "starting" | "connected" | "error";
+  error: string | null;
+  /** The OpenAI key is in the system keychain; the key itself never comes back. */
+  keySet: boolean;
+  /** Installed tunnel-client release, e.g. "v0.0.23". */
+  version: string | null;
+  restarts: number;
+  subscriptions: WakeSubscription[];
+  /** The latest wakes, newest first. */
+  deliveries: WakeDelivery[];
+}
+
+/** ChatGPT asked to be called back when mail arrives. */
+export interface WakeSubscription {
+  id: string;
+  host: string;
+  /** null = every account. */
+  accountId: number | null;
+  /** Newsletters and other automated mail don't wake it. */
+  peopleOnly: boolean;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface WakeDelivery {
+  at: number;
+  /** sent: ChatGPT accepted it; confirmed: the woken chat dealt with it;
+   *  unconfirmed: it never said so, however often it was woken. */
+  status: "pending" | "sent" | "confirmed" | "unconfirmed" | "failed" | "dropped";
+  attempts: number;
+  result: string | null;
+}
+
 // ---------- Command signatures ----------
 
 export interface Commands {
@@ -1673,6 +1724,14 @@ export interface Commands {
   mcp_list_clients(args: Record<string, never>): Promise<McpClientInfo[]>;
   mcp_client_snippet(args: { id: string }): Promise<string>;
   mcp_install_client(args: { id: string }): Promise<McpInstallResult>;
+  mcp_tunnel_status(args: Record<string, never>): Promise<McpTunnelStatus>;
+  /** Store the OpenAI key; an empty string forgets it. */
+  mcp_tunnel_set_key(args: { key: string }): Promise<void>;
+  /** Download (or update) tunnel-client; can take up to a minute. */
+  mcp_tunnel_install(args: Record<string, never>): Promise<void>;
+  mcp_tunnel_restart(args: Record<string, never>): Promise<void>;
+  /** End one of ChatGPT's new-mail subscriptions. */
+  mcp_end_wake(args: { id: string }): Promise<void>;
 
   list_events(args: {
     startMs: number;

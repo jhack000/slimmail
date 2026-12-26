@@ -1,0 +1,57 @@
+name: Test build
+
+# A Windows installer for trying a branch beside the installed Slim Email. It is
+# a separate app (see TEST_BUILD in comail-core/src/config.rs), never updates
+# itself, and is only attached to the run: nothing is released or signed.
+# To start one, push the branch as test-build/<name>.
+on:
+  push:
+    branches: ["test-build/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    env:
+      COMAIL_TEST_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm tauri build --bundles nsis --config src-tauri/tauri.test-build.conf.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slim-email-test-windows
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  mcp-tests:
+    name: MCP tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Test the MCP server, tunnel and wake-ups
+        working-directory: src-tauri
+        run: cargo test -p comail-core --lib --locked mcp::

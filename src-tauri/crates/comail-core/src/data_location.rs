@@ -46,6 +46,7 @@ const DATA_ENTRIES: &[&str] = &[
     "attachments",
     "draft_attachments",
     "models",
+    "tunnel",
     "avatars",
     "tmp",
 ];

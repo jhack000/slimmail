@@ -11,11 +11,22 @@
 //! Auth: a random bearer token kept in the OS keyring. Clients that can't send
 //! headers may put it in the path instead (`/mcp/<token>`). Requests whose
 //! Origin or Host isn't loopback are refused (DNS-rebinding protection).
+//!
+//! ChatGPT comes in through OpenAI's tunnel client (see `tunnel`), which
+//! presents a token of its own. That token opens less than the user's does
+//! ([`tools::Caller::Tunnel`]), and only it may subscribe to new mail (see
+//! `wake`).
 
 mod admin_tools;
+mod child;
 pub mod clients;
 mod guide;
+#[cfg(test)]
+#[path = "../../tests/support/mod.rs"]
+mod support;
 pub(crate) mod tools;
+pub mod tunnel;
+pub(crate) mod wake;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -36,12 +47,20 @@ use crate::accounts::credentials::{self, Slot};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::now_ms;
+use tools::Caller;
 
-pub const DEFAULT_PORT: u16 = 47823;
+pub const DEFAULT_PORT: u16 = if crate::config::TEST_BUILD {
+    47824
+} else {
+    47823
+};
 const SERVER_NAME: &str = "comail";
 /// Newest first; we echo the client's version when we know it.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const ACTIVITY_CAP: usize = 200;
+const SESSION_CAP: usize = 500;
+/// How calls through the tunnel are listed under Recent activity.
+const TUNNEL_CLIENT: &str = "ChatGPT";
 
 /// One tool call, for the settings panel's "Recent activity" list.
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +98,9 @@ pub struct McpManager {
     activity: Mutex<VecDeque<McpCall>>,
     /// Session id -> client name from `initialize`.
     sessions: Mutex<HashMap<String, String>>,
+    /// The ChatGPT tunnel and the new-mail wake-ups that go with it.
+    tunnel: tunnel::TunnelState,
+    wake: wake::WakeState,
 }
 
 pub fn url_for(port: u16) -> String {
@@ -92,9 +114,16 @@ fn new_token() -> String {
 }
 
 impl Core {
-    /// Start, stop or restart the server to match the saved settings. Called at
-    /// startup and after every settings save; a no-op when nothing changed.
+    /// Start, stop or restart the server, and the tunnel that leads to it, to
+    /// match the saved settings. Called at startup and after every settings
+    /// save; a no-op when nothing changed.
     pub async fn mcp_apply_settings(&self) -> Result<()> {
+        self.mcp_apply_server().await?;
+        self.mcp_nudge_wakes();
+        self.mcp_tunnel_apply().await
+    }
+
+    async fn mcp_apply_server(&self) -> Result<()> {
         let settings = self.get_settings().await?;
         let port = if settings.mcp_port == 0 {
             DEFAULT_PORT
@@ -251,8 +280,14 @@ async fn handle_header_auth(
         })
         .map(str::trim)
         .unwrap_or("");
-    let ok = token_eq(presented, &ctx.token);
-    handle(ctx, ok, method, headers, body).await
+    let caller = if token_eq(presented, &ctx.token) {
+        Some(Caller::Mcp)
+    } else if ctx.core.mcp.tunnel.accepts(presented) {
+        Some(Caller::Tunnel)
+    } else {
+        None
+    };
+    handle(ctx, caller, method, headers, body).await
 }
 
 async fn handle_path_auth(
@@ -262,8 +297,8 @@ async fn handle_path_auth(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let ok = token_eq(&token, &ctx.token);
-    handle(ctx, ok, method, headers, body).await
+    let caller = token_eq(&token, &ctx.token).then_some(Caller::Mcp);
+    handle(ctx, caller, method, headers, body).await
 }
 
 /// Constant-time so the token can't be recovered byte by byte from timing.
@@ -301,12 +336,16 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 async fn handle(
     ctx: Arc<Ctx>,
-    authed: bool,
+    caller: Option<Caller>,
     method: Method,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+    // The tunnel may pass on an Origin from ChatGPT's side. A web page cannot
+    // pose as it: it would need the tunnel's token.
+    if caller != Some(Caller::Tunnel)
+        && let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok())
+    {
         // "null" comes from sandboxed frames and file:// pages; no MCP client sends it.
         if !is_loopback_authority(origin) {
             return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
@@ -317,13 +356,13 @@ async fn handle(
     {
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
-    if !authed {
+    let Some(caller) = caller else {
         return (
             StatusCode::UNAUTHORIZED,
             "missing or invalid comail MCP token",
         )
             .into_response();
-    }
+    };
     let session = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
@@ -356,14 +395,16 @@ async fn handle(
         Value::Array(batch) => {
             let mut replies = Vec::new();
             for msg in batch {
-                if let Some(r) = dispatch(&ctx, msg, session.as_deref(), &mut new_session).await {
+                if let Some(r) =
+                    dispatch(&ctx, caller, msg, session.as_deref(), &mut new_session).await
+                {
                     replies.push(r);
                 }
             }
             let any = !replies.is_empty();
             (Value::Array(replies), any)
         }
-        msg => match dispatch(&ctx, msg, session.as_deref(), &mut new_session).await {
+        msg => match dispatch(&ctx, caller, msg, session.as_deref(), &mut new_session).await {
             Some(r) => (r, true),
             None => (Value::Null, false),
         },
@@ -386,6 +427,7 @@ async fn handle(
 /// Handle one JSON-RPC message; None for notifications (no reply).
 async fn dispatch(
     ctx: &Ctx,
+    caller: Caller,
     msg: Value,
     session: Option<&str>,
     new_session: &mut Option<String>,
@@ -398,6 +440,20 @@ async fn dispatch(
         _ => return None,
     };
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    // Being called back about new mail is for ChatGPT, over the tunnel.
+    let tunnel = caller == Caller::Tunnel;
+    if tunnel && method.starts_with("events/") {
+        return Some(match wake::handle(&ctx.core, method, &params).await {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err(e) => {
+                let mut reply = rpc_error(id, e.code, &e.message);
+                if let Some(reason) = e.reason {
+                    reply["error"]["data"] = json!({ "reason": reason });
+                }
+                reply
+            }
+        });
+    }
     let result = match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or("");
@@ -406,26 +462,52 @@ async fn dispatch(
                 .find(|v| **v == requested)
                 .copied()
                 .unwrap_or(PROTOCOL_VERSIONS[1]);
-            let client = params["clientInfo"]["name"]
-                .as_str()
-                .unwrap_or("unknown client")
-                .to_string();
+            // Over the tunnel it is ChatGPT, whatever name it gives.
+            let client = if tunnel {
+                TUNNEL_CLIENT
+            } else {
+                params["clientInfo"]["name"]
+                    .as_str()
+                    .unwrap_or("unknown client")
+            }
+            .to_string();
             let settings = ctx.core.get_settings().await.unwrap_or_default();
-            let instructions = guide::instructions(&ctx.core, &settings).await;
+            let events = tunnel && settings.mcp_tunnel_events;
+            let wake_only = tools::wake_only(caller, &settings);
+            let mut instructions = if wake_only {
+                guide::WAKE_ONLY.to_string()
+            } else {
+                guide::instructions(&ctx.core, &tools::settings_for(caller, settings)).await
+            };
+            if tunnel && !wake_only {
+                instructions.push_str(guide::TUNNEL);
+            }
+            let mut capabilities = json!({
+                "tools": { "listChanged": false },
+                "prompts": { "listChanged": false },
+            });
+            if events {
+                if !wake_only {
+                    instructions.push_str(guide::EVENTS);
+                }
+                capabilities["events"] = json!({});
+            }
             let sid = format!("{}{}", now_ms(), crate::mime::rand_token());
-            ctx.core
-                .mcp
-                .sessions
-                .lock()
-                .unwrap()
-                .insert(sid.clone(), client);
+            {
+                let mut sessions = ctx.core.mcp.sessions.lock().unwrap();
+                // Few clients say goodbye. Ids start with the time, so the
+                // smallest is the oldest; it only loses its name in the log.
+                if sessions.len() >= SESSION_CAP
+                    && let Some(oldest) = sessions.keys().min().cloned()
+                {
+                    sessions.remove(&oldest);
+                }
+                sessions.insert(sid.clone(), client);
+            }
             *new_session = Some(sid);
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {
-                    "tools": { "listChanged": false },
-                    "prompts": { "listChanged": false },
-                },
+                "capabilities": capabilities,
                 "serverInfo": {
                     "name": SERVER_NAME,
                     "title": "Slim Email",
@@ -436,7 +518,7 @@ async fn dispatch(
         }
         "ping" => Ok(json!({})),
         "tools/list" => match ctx.core.get_settings().await {
-            Ok(settings) => Ok(json!({ "tools": tools::list(&settings) })),
+            Ok(settings) => Ok(json!({ "tools": tools::list(caller, settings) })),
             Err(e) => Err((-32603, e.to_string())),
         },
         "tools/call" => {
@@ -447,8 +529,15 @@ async fn dispatch(
                 .unwrap_or_else(|| json!({}));
             let client = session
                 .and_then(|s| ctx.core.mcp.sessions.lock().unwrap().get(s).cloned())
-                .unwrap_or_else(|| "unknown client".into());
-            let outcome = tools::call(&ctx.core, &name, args).await;
+                .unwrap_or_else(|| {
+                    if tunnel {
+                        TUNNEL_CLIENT
+                    } else {
+                        "unknown client"
+                    }
+                    .into()
+                });
+            let outcome = tools::call_as(&ctx.core, caller, &name, args).await;
             ctx.core.mcp_record(McpCall {
                 at: now_ms(),
                 client,
@@ -472,14 +561,24 @@ async fn dispatch(
         }
         "resources/list" => Ok(json!({ "resources": [] })),
         "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
-        "prompts/list" => Ok(json!({ "prompts": guide::list_prompts() })),
+        // The prompts are all about reading mail.
+        "prompts/list" | "prompts/get"
+            if tools::wake_only(caller, &ctx.core.get_settings().await.unwrap_or_default()) =>
+        {
+            if method == "prompts/list" {
+                Ok(json!({ "prompts": [] }))
+            } else {
+                Err((-32602, "unknown prompt".into()))
+            }
+        }
+        "prompts/list" => Ok(json!({ "prompts": guide::list_prompts(caller) })),
         "prompts/get" => {
             let name = params["name"].as_str().unwrap_or("");
             let args = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            guide::get_prompt(name, &args).map_err(|e| (-32602, e))
+            guide::get_prompt(caller, name, &args).map_err(|e| (-32602, e))
         }
         _ => Err((-32601, format!("method not found: {method}"))),
     };

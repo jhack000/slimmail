@@ -5,6 +5,7 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import { calendarEditSnapshot } from "../lib/calendarEdit";
 import { moveDestination } from "../lib/moveFolders";
 import { parseQuickAdd } from "../lib/quickadd";
+import { missingTunnelSteps } from "../lib/mcpTunnel";
 import { isWebhookUrl, webhookOrigin } from "../lib/webhook";
 import { DEFAULT_ZOOM_PERCENT } from "../lib/zoom";
 import { exportMockSettings, importMockSettings, inspectMockSettings } from "./mockTransfer";
@@ -32,6 +33,7 @@ import type {
   McpClientInfo,
   McpInstallResult,
   McpStatus,
+  McpTunnelStatus,
   AskCitation,
   AttachmentMeta,
   AttachmentPreview,
@@ -2049,6 +2051,16 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   mcpAllowSettings: false,
   mcpAllowCalendar: false,
   mcpInstructions: "",
+  mcpTunnelEnabled: false,
+  mcpTunnelId: "",
+  mcpTunnelEvents: true,
+  mcpTunnelRead: false,
+  mcpTunnelDrafts: false,
+  mcpTunnelActions: false,
+  mcpTunnelPermanentDelete: false,
+  mcpTunnelCalendar: false,
+  mcpTunnelSettings: false,
+  mcpTunnelSend: false,
   aiTierCategorize: "instant",
   translateEngine: "llm",
   aiTierTranslate: "intelligent",
@@ -3577,6 +3589,58 @@ function checkExpectedSplit(expected: unknown, current: SplitRule | undefined) {
   }
 }
 
+// ChatGPT tunnel. Like the real one it starts over whenever its settings, key
+// or program change. An id containing "fail" shows what a refused key does.
+const mockTunnel = {
+  version: null as string | null,
+  keySet: false,
+  /** Bumped by a new key, an install or a restart. */
+  generation: 0,
+  /** What the current run was started with, or null while it is not running. */
+  run: null as string | null,
+  startedAt: 0,
+  subscriptions: null as McpTunnelStatus["subscriptions"] | null,
+  deliveries: [] as McpTunnelStatus["deliveries"],
+};
+
+function mockTunnelStatus(): McpTunnelStatus {
+  const now = Date.now();
+  const on = settings.mcpEnabled && settings.mcpTunnelEnabled;
+  const ready = missingTunnelSteps(mockTunnel, settings.mcpTunnelId).length === 0;
+  const run = on && ready ? `${settings.mcpTunnelId}:${settings.mcpPort}:${mockTunnel.generation}` : null;
+  if (run !== mockTunnel.run) {
+    mockTunnel.run = run;
+    mockTunnel.startedAt = now;
+  }
+  const up = run !== null && now - mockTunnel.startedAt > 4_000;
+  const failed = up && settings.mcpTunnelId.includes("fail");
+  if (up && !failed && settings.mcpTunnelEvents && mockTunnel.subscriptions === null) {
+    const day = 24 * 60 * 60_000;
+    const sub = { host: "chatgpt.com", createdAt: now, expiresAt: now + 7 * day };
+    mockTunnel.subscriptions = [
+      { ...sub, id: "wake-all", accountId: null, peopleOnly: true },
+      { ...sub, id: "wake-one", accountId: accounts[0]?.id ?? null, peopleOnly: false },
+    ];
+    mockTunnel.deliveries = [
+      { at: now - 20_000, status: "pending", attempts: 1, result: "HTTP 503" },
+      { at: now - 9 * 60_000, status: "sent", attempts: 1, result: "HTTP 200" },
+      { at: now - 20 * 60_000, status: "confirmed", attempts: 1, result: null },
+      { at: now - 6 * 60 * 60_000, status: "unconfirmed", attempts: 3, result: "no confirmation" },
+      { at: now - 50 * 60_000, status: "failed", attempts: 8, result: "HTTP 500" },
+      { at: now - 3 * 60 * 60_000, status: "dropped", attempts: 1, result: "the message is gone" },
+    ];
+  }
+  return {
+    state: !on ? "off" : !ready ? "setup" : failed ? "error" : up ? "connected" : "starting",
+    error: failed ? "OpenAI refused the key (401). Check that it has Tunnels Read and Use." : null,
+    keySet: mockTunnel.keySet,
+    version: mockTunnel.version,
+    restarts: failed ? Math.floor((now - mockTunnel.startedAt) / 10_000) + 1 : 0,
+    subscriptions: mockTunnel.subscriptions ?? [],
+    deliveries: mockTunnel.deliveries,
+  };
+}
+
 export async function mockInvoke(
   cmd: CmdName,
   args: unknown,
@@ -4801,6 +4865,33 @@ export async function mockInvoke(
         { ok: true, message: "Added (mock)", path: null, openUrl: null },
         200,
       );
+
+    case "mcp_tunnel_status":
+      return delay<McpTunnelStatus>(mockTunnelStatus(), 40);
+
+    case "mcp_tunnel_set_key": {
+      const key = (a.key as string).trim();
+      if (key && !/^sk-[\x21-\x7e]{17,1021}$/.test(key)) {
+        throw new Error("That doesn't look like an OpenAI API key (sk-...).");
+      }
+      mockTunnel.keySet = key !== "";
+      mockTunnel.generation++;
+      return delay(undefined, 150);
+    }
+
+    case "mcp_tunnel_install":
+      await delay(undefined, 2_000);
+      mockTunnel.version = "v0.0.23";
+      mockTunnel.generation++;
+      return undefined;
+
+    case "mcp_tunnel_restart":
+      mockTunnel.generation++;
+      return delay(undefined, 150);
+
+    case "mcp_end_wake":
+      mockTunnel.subscriptions = (mockTunnel.subscriptions ?? []).filter((s) => s.id !== a.id);
+      return delay(undefined, 80);
 
     case "ai_status":
       return delay<AiStatus>(

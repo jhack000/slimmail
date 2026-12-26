@@ -1407,6 +1407,33 @@ pub struct Settings {
     /// The user's own rules, appended to what MCP clients are told about comail.
     #[serde(default)]
     pub mcp_instructions: String,
+    /// Run OpenAI's Secure MCP Tunnel so ChatGPT can reach the MCP server.
+    /// Needs `mcp_enabled`, a tunnel id and an OpenAI key in the keyring.
+    #[serde(default)]
+    pub mcp_tunnel_enabled: bool,
+    /// The tunnel's id from the OpenAI platform (`tunnel_...`). Not a secret.
+    #[serde(default)]
+    pub mcp_tunnel_id: String,
+    /// ChatGPT may ask to be woken when new mail arrives (tunnel only).
+    #[serde(default = "default_true")]
+    pub mcp_tunnel_events: bool,
+    /// ChatGPT may search and read mail over the tunnel. Off: the tunnel is
+    /// only for wake-ups, and the switches below do nothing.
+    #[serde(default)]
+    pub mcp_tunnel_read: bool,
+    // What `mcp_allow_*` is for apps on this computer, for the tunnel.
+    #[serde(default)]
+    pub mcp_tunnel_drafts: bool,
+    #[serde(default)]
+    pub mcp_tunnel_actions: bool,
+    #[serde(default)]
+    pub mcp_tunnel_permanent_delete: bool,
+    #[serde(default)]
+    pub mcp_tunnel_calendar: bool,
+    #[serde(default)]
+    pub mcp_tunnel_settings: bool,
+    #[serde(default)]
+    pub mcp_tunnel_send: bool,
     /// Which model tier the AI classifier uses: "instant" | "cheap" | "intelligent".
     #[serde(default = "default_tier_instant")]
     pub ai_tier_categorize: String,
@@ -1754,6 +1781,16 @@ impl Default for Settings {
             mcp_allow_settings: false,
             mcp_allow_calendar: false,
             mcp_instructions: String::new(),
+            mcp_tunnel_enabled: false,
+            mcp_tunnel_id: String::new(),
+            mcp_tunnel_events: true,
+            mcp_tunnel_read: false,
+            mcp_tunnel_drafts: false,
+            mcp_tunnel_actions: false,
+            mcp_tunnel_permanent_delete: false,
+            mcp_tunnel_calendar: false,
+            mcp_tunnel_settings: false,
+            mcp_tunnel_send: false,
             ai_tier_categorize: default_tier_instant(),
             translate_engine: default_translate_engine(),
             ai_tier_translate: default_tier_intelligent(),

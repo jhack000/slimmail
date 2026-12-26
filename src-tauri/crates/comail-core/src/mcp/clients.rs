@@ -16,7 +16,11 @@ use serde_json::{Value, json};
 use crate::Core;
 use crate::error::{CoreError, Result};
 
-const KEY: &str = "comail";
+const KEY: &str = if crate::config::TEST_BUILD {
+    "comail-test"
+} else {
+    "comail"
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -431,31 +435,20 @@ pub fn snippet(id: &str, conn: &Conn) -> Result<String> {
             conn.url,
             conn.auth()
         ),
-        "chatgpt" => {
-            let path_url = format!("{}/{}", conn.url, conn.token);
-            format!(
-                "ChatGPT connects to MCP servers from OpenAI's cloud, so it cannot reach \
-                 comail on this computer directly.\n\n\
-                 To use comail from ChatGPT:\n\
-                 1. Expose comail through a tunnel, e.g.\n   \
-                 cloudflared tunnel --url http://127.0.0.1:{port}\n\
-                 2. In ChatGPT: Settings > Apps & Connectors > Advanced > turn on Developer mode, \
-                 then Create a connector.\n\
-                 3. Use the tunnel's https address with the token path, e.g.\n   \
-                 https://<your-tunnel>/mcp/{token}\n   \
-                 and choose \"No authentication\" (the token in the URL is the password).\n\n\
-                 Warning: anyone with that URL can read your mail while the tunnel runs. \
-                 Stop the tunnel when you're done and regenerate the token in comail \
-                 if the URL was shared.\n\nLocal URL with token: {path_url}\n",
-                port = conn
-                    .url
-                    .rsplit(':')
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches("/mcp"),
-                token = conn.token,
-            )
-        }
+        "chatgpt" => "ChatGPT runs in OpenAI's cloud, so it reaches Slim Email through the built-in tunnel.\n\n\
+             In Slim Email, under Settings > AI clients (MCP) > ChatGPT tunnel:\n\
+             1. Turn on the MCP server and install tunnel-client.\n\
+             2. At platform.openai.com > Settings > Tunnels, create a tunnel for Slim Email only, \
+             link it to your ChatGPT workspace, and paste its id.\n\
+             3. Save a restricted OpenAI API key with Tunnels Read and Use.\n\
+             4. Switch the tunnel on.\n\n\
+             In ChatGPT:\n\
+             5. Plugins > + > Add custom MCP server. Connection: Tunnel. Authentication: none. \
+             Then Create as a plugin.\n\
+             6. Ask it, for example: \"Tell me here when new mail arrives.\"\n\n\
+             ChatGPT is only told that mail arrived. Under ChatGPT tunnel permissions you can let it do \
+             more, such as reading mail or writing drafts. Mail it reads goes to OpenAI. Slim Email must be running.\n"
+            .into(),
         "vscode" | "vscode-insiders" => {
             let (_, entry) = json_entry(id, conn).expect("vscode entry");
             format!(
@@ -803,6 +796,12 @@ mod tests {
     fn every_client_has_a_snippet() {
         for c in CLIENTS {
             let s = snippet(c.id, &conn()).unwrap();
+            if c.id == "chatgpt" {
+                // Steps for the built-in tunnel: no address and no token.
+                assert!(s.contains("ChatGPT tunnel"));
+                assert!(!s.contains("127.0.0.1") && !s.contains(&conn().token));
+                continue;
+            }
             assert!(s.contains("127.0.0.1:47823"), "{} snippet lacks url", c.id);
         }
     }

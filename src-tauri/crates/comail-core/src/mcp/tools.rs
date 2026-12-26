@@ -53,9 +53,30 @@ fn permanent_delete_allowed(s: &Settings) -> bool {
     s.mcp_allow_actions && s.mcp_allow_permanent_delete
 }
 
+/// How a woken chat reports back. Goes with the wake-ups, not with reading.
+const CONFIRM: &str = "confirm_wakeups";
+
 fn defs() -> Vec<ToolDef> {
     let account_id = json!({ "type": "integer", "description": "Limit to one account (see list_accounts). Omit for all accounts." });
     vec![
+        ToolDef {
+            name: CONFIRM,
+            title: "Confirm new-mail wake-ups",
+            description: "Report that you dealt with mail.new events, by eventId. Call it after reading and handling the mail, \
+                          or with error if you could not. Events that are not confirmed are sent again under the same eventId. \
+                          Also returns the events still unconfirmed, ids only, so you can catch up on any you missed; \
+                          call it with no event_ids just to see those. Shows and changes no mail.",
+            group: Group::Read,
+            destructive: false,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "event_ids": { "type": "array", "items": { "type": "string" }, "maxItems": 50, "description": "eventId of each event you are done with." },
+                    "error": { "type": "string", "description": "Only if you could not deal with them: why, in a few words. Never quote the email." }
+                },
+                "additionalProperties": false
+            }),
+        },
         ToolDef {
             name: "list_accounts",
             title: "List email accounts",
@@ -319,12 +340,17 @@ pub(crate) fn all_defs() -> Vec<ToolDef> {
     all
 }
 
-pub(super) fn list(settings: &Settings) -> Vec<Value> {
+pub(super) fn list(caller: Caller, settings: Settings) -> Vec<Value> {
+    let wake_only = wake_only(caller, &settings);
+    let settings = settings_for(caller, settings);
     all_defs()
         .into_iter()
-        .filter(|d| allowed(d.group, settings))
+        .filter(|d| match d.name {
+            CONFIRM => super::wake::switched_on(&settings),
+            _ => !wake_only && allowed(d.group, &settings) && offered(caller, d, &settings),
+        })
         .map(|d| {
-            let read_only = d.group == Group::Read;
+            let read_only = d.group == Group::Read && d.name != CONFIRM;
             json!({
                 "name": d.name,
                 "title": d.title,
@@ -354,11 +380,66 @@ pub(crate) type ToolResult = std::result::Result<String, String>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Caller {
     Mcp,
+    /// ChatGPT, through OpenAI's tunnel. It runs in the cloud and is not
+    /// started by anyone at this computer, so it has permission switches of
+    /// its own, all off until the user turns them on.
+    Tunnel,
     Assistant,
 }
 
-pub(super) async fn call(core: &Core, name: &str, args: Value) -> ToolResult {
-    call_as(core, Caller::Mcp, name, args).await
+/// What the tunnel may look up once reading is on. Listed one by one, so that a
+/// tool added later stays off the internet until someone puts it here. Not here
+/// on purpose: `latest_verification_code`.
+const TUNNEL_READS: &[&str] = &[
+    "list_accounts",
+    "search_emails",
+    "list_threads",
+    "get_thread",
+    "get_message",
+    "list_labels",
+    "list_folders",
+    "search_contacts",
+    "unread_counts",
+    "inbox_brief",
+];
+
+/// Whether `caller` may only be told about new mail, and see none of it.
+pub(super) fn wake_only(caller: Caller, settings: &Settings) -> bool {
+    caller == Caller::Tunnel && !settings.mcp_tunnel_read
+}
+
+/// Whether `caller` is offered `def` at all; `settings` are those that hold for
+/// it. Over the tunnel, looking at the calendar or the app's setup comes with
+/// the switch for changing it.
+fn offered(caller: Caller, def: &ToolDef, settings: &Settings) -> bool {
+    if caller != Caller::Tunnel || def.group != Group::Read {
+        return true;
+    }
+    match def.name {
+        "list_events" | "list_calendars" => settings.mcp_allow_calendar,
+        "get_settings" | "list_splits" | "list_snippets" | "list_automation_rules" => {
+            settings.mcp_allow_settings
+        }
+        "deletion_status" => permanent_delete_allowed(settings),
+        name => TUNNEL_READS.contains(&name),
+    }
+}
+
+/// The settings as they hold for `caller`.
+pub(super) fn settings_for(caller: Caller, settings: Settings) -> Settings {
+    if caller != Caller::Tunnel {
+        return settings;
+    }
+    let read = settings.mcp_tunnel_read;
+    Settings {
+        mcp_allow_drafts: read && settings.mcp_tunnel_drafts,
+        mcp_allow_actions: read && settings.mcp_tunnel_actions,
+        mcp_allow_permanent_delete: read && settings.mcp_tunnel_permanent_delete,
+        mcp_allow_calendar: read && settings.mcp_tunnel_calendar,
+        mcp_allow_settings: read && settings.mcp_tunnel_settings,
+        mcp_allow_send: read && settings.mcp_tunnel_send,
+        ..settings
+    }
 }
 
 /// Whether `caller` may run `name` with `args` under `settings`. `Err` is the
@@ -367,6 +448,13 @@ pub(crate) fn check(caller: Caller, name: &str, args: &Value, settings: &Setting
     let Some(def) = all_defs().into_iter().find(|d| d.name == name) else {
         return Err(format!("{UNKNOWN_TOOL}: {name}"));
     };
+    if name == CONFIRM {
+        return if caller != Caller::Assistant && super::wake::switched_on(settings) {
+            Ok(String::new())
+        } else {
+            Err("New-mail wake-ups are turned off.".into())
+        };
+    }
     let delete_permanently =
         name == "modify_threads" && args["action"].as_str() == Some("delete_permanently");
     if caller == Caller::Assistant {
@@ -378,16 +466,32 @@ pub(crate) fn check(caller: Caller, name: &str, args: &Value, settings: &Setting
         }
         return Ok(String::new());
     }
-    if !allowed(def.group, settings) {
+    if wake_only(caller, settings) {
+        return Err(
+            "Mail can't be read over the ChatGPT tunnel, which is set to wake-ups only. The user can \
+             allow it in Slim Email Settings > AI clients (MCP) > ChatGPT tunnel permissions."
+                .into(),
+        );
+    }
+    let settings = &settings_for(caller, settings.clone());
+    let place = match caller {
+        Caller::Tunnel => "Slim Email Settings > AI clients (MCP) > ChatGPT tunnel permissions",
+        _ => "Slim Email Settings > AI clients (MCP)",
+    };
+    if name == "latest_verification_code" && caller == Caller::Tunnel {
         return Err(format!(
-            "{name} is turned off. The user can allow it in Slim Email Settings > AI clients (MCP)."
+            "{name} is never available over the ChatGPT tunnel."
+        ));
+    }
+    if !allowed(def.group, settings) || !offered(caller, &def, settings) {
+        return Err(format!(
+            "{name} is turned off. The user can allow it in {place}."
         ));
     }
     if delete_permanently && !permanent_delete_allowed(settings) {
-        return Err(
-            "delete_permanently is turned off. The user can allow it separately in Slim Email Settings > AI clients (MCP)."
-                .into(),
-        );
+        return Err(format!(
+            "delete_permanently is turned off. The user can allow it separately in {place}."
+        ));
     }
     // Invitations go out as real email from the user's account, so a client
     // that may not send mail may not invite people either.
@@ -403,7 +507,7 @@ pub(crate) fn check(caller: Caller, name: &str, args: &Value, settings: &Setting
     if invites && !settings.mcp_allow_send {
         return Err(format!(
             "{name} would email the attendees, and sending is turned off. Pass no attendees \
-             and notify=false, or the user can allow sending in Slim Email Settings > AI clients (MCP)."
+             and notify=false, or the user can allow sending in {place}."
         ));
     }
     Ok(String::new())
@@ -412,10 +516,24 @@ pub(crate) fn check(caller: Caller, name: &str, args: &Value, settings: &Setting
 pub(crate) async fn call_as(core: &Core, caller: Caller, name: &str, args: Value) -> ToolResult {
     let settings = core.get_settings().await?;
     check(caller, name, &args, &settings)?;
-    if let Some(result) = super::admin_tools::call(core, name, &args).await {
+    let settings = settings_for(caller, settings);
+    if let Some(result) = super::admin_tools::call(core, name, &args, &settings).await {
         return result;
     }
     let out = match name {
+        CONFIRM => {
+            let events: Vec<String> = match &args["event_ids"] {
+                Value::Null => Vec::new(),
+                ids => serde_json::from_value(ids.clone())
+                    .map_err(|_| "event_ids must be an array of strings".to_string())?,
+            };
+            if events.len() > 50 {
+                return Err("at most 50 event_ids at a time".into());
+            }
+            let error = args["error"].as_str().filter(|e| !e.trim().is_empty());
+            core.mcp_confirm_wakes(events, error.map(str::to_string))
+                .await?
+        }
         "list_accounts" => json!(core.list_accounts().await?),
         "search_emails" => {
             let query = str_arg(&args, "query")?;
@@ -592,6 +710,12 @@ pub(crate) async fn call_as(core: &Core, caller: Caller, name: &str, args: Value
             json!({ "draft_id": draft_id, "status": "updated" })
         }
         "delete_draft" => {
+            // Discarding a draft withdraws its scheduled send. From the cloud
+            // that takes the permission to send.
+            if caller == Caller::Tunnel && !settings.mcp_allow_send {
+                core.require_unqueued_draft(i64_arg(&args, "draft_id")?)
+                    .await?;
+            }
             core.delete_draft(i64_arg(&args, "draft_id")?).await?;
             json!({ "status": "deleted" })
         }
@@ -930,7 +1054,7 @@ mod tests {
     fn permissions_filter_tools() {
         let mut s = Settings::default();
         let names = |s: &Settings| -> Vec<String> {
-            list(s)
+            list(Caller::Mcp, s.clone())
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect()
@@ -947,6 +1071,113 @@ mod tests {
         assert!(!all.contains(&"create_draft".to_string()));
         assert!(all.contains(&"send_draft".to_string()));
         assert!(all.contains(&"modify_threads".to_string()));
+    }
+
+    #[test]
+    fn the_tunnel_has_switches_of_its_own() {
+        let names = |s: &Settings| -> Vec<String> {
+            list(Caller::Tunnel, s.clone())
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let ok =
+            |s: &Settings, name: &str, args: Value| check(Caller::Tunnel, name, &args, s).is_ok();
+        // Everything on for apps on this computer changes nothing here.
+        let mut s = Settings {
+            mcp_allow_drafts: true,
+            mcp_allow_send: true,
+            mcp_allow_actions: true,
+            mcp_allow_permanent_delete: true,
+            mcp_allow_settings: true,
+            mcp_allow_calendar: true,
+            ..Settings::default()
+        };
+        assert!(names(&s).is_empty());
+        // Reporting back goes with the wake-ups.
+        let mut wakes = s.clone();
+        wakes.mcp_enabled = true;
+        wakes.mcp_tunnel_enabled = true;
+        assert_eq!(names(&wakes), [CONFIRM]);
+        assert!(ok(&wakes, CONFIRM, json!({})) && !ok(&s, CONFIRM, json!({})));
+        // Nor do its own switches while reading is off.
+        s.mcp_tunnel_send = true;
+        s.mcp_tunnel_drafts = true;
+        assert!(names(&s).is_empty());
+        assert!(!ok(&s, "send_draft", json!({})));
+        s.mcp_tunnel_send = false;
+        s.mcp_tunnel_drafts = false;
+        s.mcp_tunnel_read = true;
+        let mut reads: Vec<String> = TUNNEL_READS.iter().map(|n| n.to_string()).collect();
+        reads.sort();
+        let mut now = names(&s);
+        now.sort();
+        assert_eq!(now, reads);
+
+        // Each switch opens its own tools and no others.
+        type Set = fn(&mut Settings);
+        let cases: [(Set, Group, &[&str]); 5] = [
+            (|s| s.mcp_tunnel_drafts = true, Group::Draft, &[]),
+            (|s| s.mcp_tunnel_send = true, Group::Send, &[]),
+            (|s| s.mcp_tunnel_actions = true, Group::Actions, &[]),
+            (
+                |s| s.mcp_tunnel_settings = true,
+                Group::Settings,
+                &[
+                    "get_settings",
+                    "list_automation_rules",
+                    "list_snippets",
+                    "list_splits",
+                ],
+            ),
+            (
+                |s| s.mcp_tunnel_calendar = true,
+                Group::Calendar,
+                &["list_calendars", "list_events"],
+            ),
+        ];
+        for (set, group, looks) in cases {
+            let mut one = s.clone();
+            set(&mut one);
+            for def in all_defs() {
+                let expected = TUNNEL_READS.contains(&def.name)
+                    || def.group == group
+                    || looks.contains(&def.name);
+                assert_eq!(
+                    names(&one).contains(&def.name.to_string()),
+                    expected,
+                    "{}",
+                    def.name
+                );
+                let quiet = json!({ "notify": false });
+                assert_eq!(ok(&one, def.name, quiet), expected, "{}", def.name);
+            }
+        }
+
+        // The two that lean on another switch.
+        let wipe = json!({ "action": "delete_permanently" });
+        s.mcp_tunnel_permanent_delete = true;
+        assert!(!ok(&s, "modify_threads", wipe.clone()));
+        s.mcp_tunnel_actions = true;
+        assert!(ok(&s, "modify_threads", wipe.clone()));
+        s.mcp_tunnel_permanent_delete = false;
+        assert!(!ok(&s, "modify_threads", wipe));
+        s.mcp_tunnel_calendar = true;
+        let invite = json!({ "attendees": ["a@b.dev"] });
+        assert!(!ok(&s, "create_event", invite.clone()));
+        s.mcp_tunnel_send = true;
+        assert!(ok(&s, "create_event", invite));
+
+        // All of it, and still no codes.
+        s.mcp_tunnel_drafts = true;
+        s.mcp_tunnel_settings = true;
+        s.mcp_tunnel_permanent_delete = true;
+        assert_eq!(
+            names(&s).len(),
+            all_defs().len() - 2,
+            "all but codes and CONFIRM"
+        );
+        assert!(!ok(&s, "latest_verification_code", json!({})));
     }
 
     #[test]

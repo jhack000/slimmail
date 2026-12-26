@@ -513,6 +513,8 @@ impl Core {
         if let Err(e) = core.mcp_apply_settings().await {
             tracing::warn!("mcp: start failed: {e}");
         }
+        // Tells ChatGPT about new mail, when it asked to know.
+        tokio::spawn(mcp::wake::run(core.clone()));
 
         Ok(core)
     }
@@ -1814,6 +1816,13 @@ impl Core {
             });
         }
         Ok(draft)
+    }
+
+    /// Fails unless this is a draft that is not waiting to be sent.
+    pub(crate) async fn require_unqueued_draft(&self, draft_id: i64) -> Result<()> {
+        self.db
+            .read(move |conn| editable_draft(conn, draft_id).map(drop))
+            .await
     }
 
     pub async fn delete_draft(&self, draft_id: i64) -> Result<()> {
