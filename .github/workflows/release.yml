@@ -92,6 +92,13 @@ jobs:
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile
 
+      - name: Check the updater key
+        shell: bash
+        env:
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash scripts/check-updater-key.sh
+
       # --- Apple code signing + notarization (macOS only) -------------------
       # OFF by default: the macOS .app is ad-hoc signed, which builds fine.
       # To enable real signing: obtain the cert + secrets (see
@@ -135,8 +142,7 @@ jobs:
           # Fail the macOS build rather than ship without Apple Intelligence.
           COMAIL_REQUIRE_APPLE_INTELLIGENCE: "1"
           # Signs the updater artifacts and uploads latest.json to the release.
-          # Set these two repo secrets from the generated key (see README).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # The key itself comes from "Check the updater key" above.
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
