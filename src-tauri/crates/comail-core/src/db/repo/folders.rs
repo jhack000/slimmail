@@ -131,18 +131,21 @@ fn upsert_role(
     Ok(id)
 }
 
+/// The folders the mail server has. Those kept only on this computer (see
+/// `repo::imported`) are never synced or offered as a place to move mail to.
 pub fn list(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folder>> {
     let mut out = Vec::new();
     match account_id {
         Some(id) => {
-            let mut stmt = conn.prepare("SELECT * FROM folders WHERE account_id = ?1")?;
+            let mut stmt =
+                conn.prepare("SELECT * FROM folders WHERE account_id = ?1 AND local_only = 0")?;
             let rows = stmt.query_map(params![id], from_row)?;
             for r in rows {
                 out.push(r?);
             }
         }
         None => {
-            let mut stmt = conn.prepare("SELECT * FROM folders")?;
+            let mut stmt = conn.prepare("SELECT * FROM folders WHERE local_only = 0")?;
             let rows = stmt.query_map([], from_row)?;
             for r in rows {
                 out.push(r?);
@@ -188,6 +191,8 @@ fn account_behavior(
 
 /// Demote only conflicting Trash roles; other heuristic roles still scope mail views.
 /// Call after a complete discovery batch, or inside the upgrade transaction.
+/// That runs before `local_only` exists, so folders kept only on this computer
+/// are told apart by name (`repo::imported::ROOT`).
 pub fn normalize_roles(conn: &Connection, account_id: Option<i64>) -> Result<()> {
     let mut stmt = conn
         .prepare("SELECT DISTINCT account_id FROM folders WHERE (?1 IS NULL OR account_id = ?1)")?;
@@ -202,6 +207,7 @@ pub fn normalize_roles(conn: &Connection, account_id: Option<i64>) -> Result<()>
             "INSERT INTO folder_role_repairs(folder_id, role)
              SELECT f.id, f.role FROM folders f
              WHERE f.account_id = ?1 AND f.role = 'trash'
+               AND f.imap_name NOT LIKE 'Imported from Thunderbird/%'
                AND f.role_source NOT IN ('special_use', 'inbox')
                AND EXISTS (SELECT 1 FROM folders canonical
                    WHERE canonical.account_id = f.account_id AND canonical.role = f.role
@@ -212,6 +218,7 @@ pub fn normalize_roles(conn: &Connection, account_id: Option<i64>) -> Result<()>
         conn.execute(
             "UPDATE folders SET role = NULL, role_source = 'legacy'
              WHERE account_id = ?1 AND role = 'trash'
+               AND imap_name NOT LIKE 'Imported from Thunderbird/%'
                AND role_source NOT IN ('special_use', 'inbox')
                AND EXISTS (SELECT 1 FROM folders canonical
                    WHERE canonical.account_id = folders.account_id AND canonical.role = folders.role
@@ -225,7 +232,8 @@ pub fn normalize_roles(conn: &Connection, account_id: Option<i64>) -> Result<()>
 /// Prefer server evidence over provider-approved names, never insertion order.
 pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
     let behavior = account_behavior(conn, account_id)?;
-    let mut stmt = conn.prepare("SELECT * FROM folders WHERE account_id = ?1 AND role = ?2")?;
+    let mut stmt = conn
+        .prepare("SELECT * FROM folders WHERE account_id = ?1 AND role = ?2 AND local_only = 0")?;
     let rows = stmt.query_map(params![account_id, role], from_row)?;
     let mut candidates = Vec::new();
     for row in rows {

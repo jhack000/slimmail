@@ -1520,6 +1520,59 @@ export interface WakeDelivery {
   result: string | null;
 }
 
+export interface ThunderbirdFolder {
+  /** Absolute path of the mail file; names it in an import. */
+  path: string;
+  name: string;
+  kind: "inbox" | "sent" | "drafts" | "junk" | "trash" | "other";
+  bytes: number;
+}
+
+export interface ThunderbirdSource {
+  id: string;
+  kind: "imap" | "pop3" | "local" | "leftover";
+  label: string;
+  email: string | null;
+  displayName: string | null;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ImapSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  oauth: boolean;
+  /** POP: days until Thunderbird deletes mail from the server; 0 = at once. */
+  deletesAfterDays: number | null;
+  accountId: number | null;
+  suggestedEmail: string | null;
+  unsupported: boolean;
+  folders: ThunderbirdFolder[];
+}
+
+export interface ThunderbirdScan {
+  found: boolean;
+  running: boolean;
+  sources: ThunderbirdSource[];
+}
+
+export interface ThunderbirdImportItem {
+  path: string;
+  accountId: number;
+}
+
+export interface ThunderbirdImportStatus {
+  state: "idle" | "running" | "done" | "cancelled" | "failed";
+  folder: string;
+  bytesDone: number;
+  bytesTotal: number;
+  imported: number;
+  skipped: number;
+  deleted: number;
+  failed: number;
+  incomplete: string[];
+  error: string | null;
+}
+
 // ---------- Command signatures ----------
 
 export interface Commands {
@@ -1531,6 +1584,12 @@ export interface Commands {
     args: AddPasswordAccountArgs;
   }): Promise<ConnectionTestResult>;
   set_account_display_name(args: { accountId: number; name: string }): Promise<Account>;
+  thunderbird_scan(args: Record<string, never>): Promise<ThunderbirdScan>;
+  thunderbird_import_start(args: {
+    items: ThunderbirdImportItem[];
+  }): Promise<ThunderbirdImportStatus>;
+  thunderbird_import_status(args: Record<string, never>): Promise<ThunderbirdImportStatus>;
+  thunderbird_import_cancel(args: Record<string, never>): Promise<void>;
   remove_account(args: { accountId: number }): Promise<void>;
   /** `signup` opens the provider's create-account page (Emayler only). */
   start_oauth(args: { provider: Provider; signup?: boolean }): Promise<Account>;

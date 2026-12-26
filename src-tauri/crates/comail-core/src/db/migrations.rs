@@ -74,6 +74,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/067_draft_send_time.sql"),
     include_str!("migrations/068_emayler_provider.sql"),
     include_str!("migrations/069_mcp_events.sql"),
+    include_str!("migrations/070_imported_mail.sql"),
 ];
 
 pub fn run(conn: &mut Connection) -> Result<()> {

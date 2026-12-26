@@ -135,6 +135,18 @@ GitHub Actions (`.github/workflows/`):
   secrets; run it after touching the `APPLE_*` secrets, before cutting a tag.
   See [src-tauri/CODESIGNING.md](../src-tauri/CODESIGNING.md).
 
+### This fork
+
+- The updater and notices use `jhack000/slimmail` only, with the fork's own
+  signing key. Losing that private key means installed apps can no longer
+  update themselves, so keep a backup of it.
+- `release.yml` builds Windows only.
+- Migrations 069 (`069_mcp_events.sql`) and 070 (`070_imported_mail.sql`)
+  belong to this fork. When merging a release from the original project, keep
+  them where they are and add their new
+  migrations after it. The app applies migrations by position, so putting theirs
+  first would skip one on computers that already ran ours.
+
 ### Cutting a release
 
 The version lives in three files that must stay in sync: `package.json`,

@@ -48,6 +48,7 @@ import {
 import { commandScore } from "../../keyboard/commandScore";
 import { useUi, type SettingsTab } from "../../stores/ui";
 import { AccountsSection } from "./AccountsSettings";
+import { ThunderbirdImport } from "./ThunderbirdImport";
 import { CalendarSettings } from "./CalendarSettings";
 import { ContactsSettings } from "./ContactsSettings";
 import { SignaturesSection } from "./SignaturesSettings";
@@ -852,6 +853,11 @@ export function SettingsPanel() {
       label: t("settings:section.accounts"),
       keywords:
         "accounts add remove gmail microsoft imap oauth color short name theme",
+    },
+    {
+      tab: "accounts",
+      label: t("settings:thunderbird.title"),
+      keywords: "thunderbird import migrate move old mail pop mbox archive",
     },
     {
       tab: "compose",
@@ -1663,6 +1669,7 @@ export function SettingsPanel() {
         {tab === "mcp" && <McpSection settings={s} />}
 
         {tab === "accounts" && <AccountsSection />}
+        {tab === "accounts" && <ThunderbirdImport />}
 
         {tab === "sync" && <SyncSection />}
       </div>

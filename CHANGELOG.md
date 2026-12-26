@@ -9,8 +9,23 @@ Installers for every release are on the
 
 ## [Unreleased]
 
+## [0.2.71] - 2026-12-26
+
+### Changed
+
+- **Updates come from this fork only.** Slim Email now looks for new versions
+  and notices at [jhack000/slimmail](https://github.com/jhack000/slimmail), and
+  accepts only updates signed with this fork's own key. Updating keeps your
+  accounts, mail and settings.
+
 ### Added
 
+- **Import from Thunderbird.** Settings > Accounts finds Thunderbird's accounts
+  on this computer, connects them once you enter each password, and copies mail
+  that exists only in its files, such as a POP account's. That mail is kept on
+  this computer: what you do with it is never sent to the mail server.
+  Thunderbird's own files are only read. See
+  [docs/thunderbird-import.md](docs/thunderbird-import.md).
 - **AI servers with their own certificate authority.** For a custom AI or
   decision endpoint, choose the authority's certificate in Settings > AI. It is
   trusted for that server only, and the server's name and dates are still

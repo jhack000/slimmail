@@ -26,6 +26,14 @@ pub fn resolve_thread(
         return Ok(tid);
     }
 
+    // The server's copy of an imported message belongs in its conversation.
+    if gm_thrid.is_none()
+        && let Some(own) = headers.message_id.as_deref()
+        && let Some(tid) = repo::imported::thread_of_copy(conn, account_id, own, true)?
+    {
+        return Ok(tid);
+    }
+
     // Parents and siblings first, then replies: during a newest-first
     // backfill the replies to this message are often already stored and name
     // it in their References.

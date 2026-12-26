@@ -2,7 +2,8 @@
 //! after the server confirms a verified identity in its Trash mailbox.
 use crate::{
     Core,
-    db::repo,
+    config::Paths,
+    db::{Db, repo},
     error::{CoreError, Result},
     events::CoreEvent,
     imap,
@@ -43,6 +44,15 @@ pub struct DeleteStatus {
 impl Core {
     pub(crate) async fn delete_trash_threads(&self, thread_ids: Vec<i64>) -> Result<ActionResult> {
         let changed = thread_ids.clone();
+        // Mail kept only on this computer is deleted here and now.
+        let imported = thread_ids.clone();
+        let files = self
+            .db
+            .write(move |conn| repo::imported::delete_trashed(conn, &imported))
+            .await?;
+        for (account_id, path) in files {
+            cleanup_cache(&self.db, &self.paths, account_id, path).await;
+        }
         let ids = self
             .db
             .write(move |conn| enqueue(conn, &thread_ids))
@@ -185,7 +195,7 @@ fn enqueue(conn: &mut Connection, thread_ids: &[i64]) -> Result<Vec<(i64, i64)>>
         drop(stmt);
         let mut stmt = tx.prepare(
             "SELECT m.id FROM visible_messages m JOIN folders f ON f.id=m.folder_id
-            JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=?1 AND f.role=?2
+            JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=?1 AND f.role=?2 AND f.local_only=0
             AND f.account_id=m.account_id AND t.account_id=m.account_id",
         )?;
         let rows = stmt
@@ -754,7 +764,7 @@ async fn finish_confirmed(ctx: &SyncCtx, completed: Vec<(i64, Target)>) -> Resul
         .await?;
     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     for (account_id, path) in paths {
-        cleanup_cache(ctx, account_id, path).await;
+        cleanup_cache(&ctx.db, &ctx.paths, account_id, path).await;
     }
     Ok(())
 }
@@ -803,9 +813,9 @@ fn commit_confirmed(
     Ok((paths.into_iter().collect(), threads.into_iter().collect()))
 }
 
-async fn cleanup_cache(ctx: &SyncCtx, account_id: i64, path: String) {
+async fn cleanup_cache(db: &Db, paths: &Paths, account_id: i64, path: String) {
     let candidate = path.clone();
-    let referenced = ctx.db.read(move |conn| Ok(conn.query_row(
+    let referenced = db.read(move |conn| Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM messages WHERE raw_path=?1 UNION ALL SELECT 1 FROM attachments WHERE file_path=?1)",
         [candidate], |r| r.get::<_, bool>(0))?)).await.unwrap_or(true);
     if referenced {
@@ -815,8 +825,8 @@ async fn cleanup_cache(ctx: &SyncCtx, account_id: i64, path: String) {
     // app-managed cache root. A cleanup failure must not undo remote success.
     if let Ok(canonical) = tokio::fs::canonicalize(&path).await {
         for root in [
-            ctx.paths.mail_dir(account_id),
-            ctx.paths.attachments_dir(account_id),
+            paths.mail_dir(account_id),
+            paths.attachments_dir(account_id),
         ] {
             if let Ok(root) = tokio::fs::canonicalize(root).await
                 && canonical.starts_with(&root)

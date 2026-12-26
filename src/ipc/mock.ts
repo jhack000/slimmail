@@ -8,6 +8,12 @@ import { parseQuickAdd } from "../lib/quickadd";
 import { missingTunnelSteps } from "../lib/mcpTunnel";
 import { isWebhookUrl, webhookOrigin } from "../lib/webhook";
 import { DEFAULT_ZOOM_PERCENT } from "../lib/zoom";
+import {
+  mockThunderbirdCancel,
+  mockThunderbirdScan,
+  mockThunderbirdStart,
+  mockThunderbirdStatus,
+} from "./mockThunderbird";
 import { exportMockSettings, importMockSettings, inspectMockSettings } from "./mockTransfer";
 import { emitMockEvent } from "./mockEvents";
 import { createMockAssistant } from "./mockAssistant";
@@ -4979,6 +4985,17 @@ export async function mockInvoke(
         };
       return delay({ ...created });
     }
+
+    case "thunderbird_scan":
+      return delay(mockThunderbirdScan(accounts), 500);
+    case "thunderbird_import_status":
+      return delay(mockThunderbirdStatus());
+    case "thunderbird_import_start":
+      return delay(
+        mockThunderbirdStart((args as Parameters<Commands["thunderbird_import_start"]>[0]).items),
+      );
+    case "thunderbird_import_cancel":
+      return delay(mockThunderbirdCancel());
 
     case "ai_read_certificate": {
       const { pem } = args as { pem: string };

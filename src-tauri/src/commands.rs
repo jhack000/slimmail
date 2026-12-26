@@ -1597,6 +1597,39 @@ pub async fn import_settings(
         .map_err(err)
 }
 
+// ---------- Thunderbird import ----------
+
+#[tauri::command]
+pub async fn thunderbird_scan(
+    state: State<'_, AppState>,
+) -> CmdResult<comail_core::thunderbird::Scan> {
+    state.core.thunderbird_scan().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn thunderbird_import_start(
+    state: State<'_, AppState>,
+    items: Vec<comail_core::thunderbird::ImportItem>,
+) -> CmdResult<comail_core::thunderbird::ImportStatus> {
+    state
+        .core
+        .thunderbird_import_start(items)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn thunderbird_import_status(
+    state: State<'_, AppState>,
+) -> comail_core::thunderbird::ImportStatus {
+    state.core.thunderbird_import_status()
+}
+
+#[tauri::command]
+pub fn thunderbird_import_cancel(state: State<'_, AppState>) {
+    state.core.thunderbird_import_cancel()
+}
+
 // ---------- MCP (AI clients) ----------
 
 #[tauri::command]

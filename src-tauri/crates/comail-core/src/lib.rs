@@ -37,6 +37,7 @@ pub mod search;
 pub mod settings_transfer;
 pub mod smtp;
 pub mod sync;
+pub mod thunderbird;
 pub mod trash;
 pub mod unsubscribe;
 pub mod webhook;
@@ -298,6 +299,8 @@ pub struct Core {
     mcp: Arc<mcp::McpManager>,
     /// The built-in assistant's running turns and pending approvals.
     assistant: Arc<assistant::AssistantState>,
+    /// The Thunderbird import that runs or ran last.
+    import: thunderbird::SharedImport,
 }
 
 impl Core {
@@ -342,6 +345,7 @@ impl Core {
             org_photo_blocked: Arc::new(std::sync::Mutex::new(HashMap::new())),
             mcp: Arc::new(mcp::McpManager::default()),
             assistant: Arc::new(assistant::AssistantState::default()),
+            import: Default::default(),
         };
 
         // Make saved OAuth app registrations available before any actor
@@ -8112,6 +8116,12 @@ pub(crate) fn enqueue_move(
         )
         .localized("move_location_unknown"));
     }
+    // Imported mail moves between the folders kept on this computer.
+    let target = if repo::imported::is_imported(tx, msg_id)? {
+        repo::imported::stand_in(tx, target)?
+    } else {
+        target
+    };
     let payload = move_identity_payload(tx, msg_id, src_folder, src_uid, target)?;
     repo::messages::set_uid_and_folder(tx, msg_id, target, None)?;
     repo::actions::enqueue(
@@ -8388,6 +8398,16 @@ fn apply_thread_action_tx(
                     }
                     let aid =
                         enqueue_move(tx, account_id, thread_id, *id, *f, *u, target, kind_str)?;
+                    out.push((aid, account_id));
+                }
+            }
+            // An imported copy hidden behind a server one goes along, or it
+            // would show up again once the server's is gone.
+            if kind != ActionKind::Archive {
+                for (id, folder) in repo::imported::hidden_in_thread(tx, thread_id)? {
+                    let aid = enqueue_move(
+                        tx, account_id, thread_id, id, folder, None, target, kind_str,
+                    )?;
                     out.push((aid, account_id));
                 }
             }

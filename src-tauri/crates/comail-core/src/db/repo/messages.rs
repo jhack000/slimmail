@@ -202,6 +202,7 @@ pub(crate) fn detached_by_uid_reset(conn: &Connection, id: i64) -> Result<bool> 
 
 /// Header sync must consider all candidates: Message-ID alone is not a
 /// mailbox identity and may be shared by independent messages or copies.
+/// Imported mail is never a candidate: it isn't on the server.
 pub(crate) fn message_id_candidates(
     conn: &Connection,
     account_id: i64,
@@ -209,6 +210,7 @@ pub(crate) fn message_id_candidates(
 ) -> Result<Vec<MessageRow>> {
     let mut stmt = conn.prepare(
         "SELECT m.* FROM messages m WHERE m.account_id=?1 AND m.message_id=?2
+        AND NOT EXISTS(SELECT 1 FROM imported_messages WHERE message_id=m.id)
         AND NOT EXISTS(SELECT 1 FROM unverified_move_messages WHERE message_id=m.id)
         AND NOT EXISTS(SELECT 1 FROM reset_message_rows r WHERE r.message_id=m.id AND r.retired=1)",
     )?;
