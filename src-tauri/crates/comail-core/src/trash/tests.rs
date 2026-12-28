@@ -709,6 +709,8 @@ async fn only_an_exact_uid_can_backfill_and_persist_a_stable_key() {
         }).await.unwrap();
         assert!(target.remote_key.as_ref().unwrap().is_header());
         let ctx = SyncCtx {
+            send_fence: None,
+            last_checked: None,
             db,
             bus: crate::events::EventBus::new(),
             paths: std::sync::Arc::new(paths),

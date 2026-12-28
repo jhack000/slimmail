@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  MeetingProvider,
   Address,
   AiAutomationRule,
   AiThreadSummary,
@@ -123,6 +124,8 @@ export interface ComposerState {
   };
   /** A send time the draft keeps without being scheduled (#218). */
   plannedSend?: { at: number; done: boolean };
+  /** The draft's own choice about open tracking; null follows the setting. */
+  trackOpens?: boolean | null;
 }
 
 /** Open the writer's saved body and durable attachment paths, including after Undo Send. */
@@ -144,6 +147,7 @@ export function savedComposer(draft: SaveDraftArgs, replyTo?: MessageDetail, cop
     plannedSend: draft.plannedSendAt != null && !copy
       ? { at: draft.plannedSendAt, done: draft.plannedDone === true }
       : undefined,
+    trackOpens: draft.trackOpens,
   };
 }
 
@@ -267,6 +271,7 @@ interface UiState {
       description?: string;
       location?: string;
       joinUrl?: string;
+      meetingProvider?: MeetingProvider;
       allDay?: boolean;
       accountId?: number;
       /** editing: the calendar the event lives on (shown read-only) */

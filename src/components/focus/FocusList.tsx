@@ -16,6 +16,7 @@ import {
 } from "../../lib/format";
 import { buildListItems, bundledThreadIds, inlineThreadOrder, type Bundle } from "../../lib/listItems";
 import { useBundles, useLeaveEmptiedTab } from "../../lib/useBundles";
+import { rowSendBadge } from "../../lib/server";
 import { indexAtOffset, useRowSweep } from "../../lib/useRowSweep";
 import {
   flattenThreads,
@@ -33,7 +34,7 @@ import { SPLIT_IMPORTANT, SPLIT_OTHER, useUi } from "../../stores/ui";
 import { Avatar } from "../kit/avatar/avatar";
 import { Skeleton } from "../kit/skeleton/skeleton";
 import { bundleSenders } from "../inbox/BundleRow";
-import { bundleRowTargets } from "../../keyboard/hoverTarget";
+import { bundleRowTargets, wasPressed } from "../../keyboard/hoverTarget";
 import { AsideTray } from "../common/AsideTray";
 import { ReauthBanner } from "../common/ReauthBanner";
 import { IconButton } from "../ui/Button";
@@ -290,7 +291,7 @@ export function FocusList({ hidden }: { hidden: boolean }) {
   // Keep the keyboard cursor on screen (also when it moved while reading, so
   // closing the reader lands back on the right row).
   useEffect(() => {
-    if (selectedThreadId == null) return;
+    if (selectedThreadId == null || wasPressed(selectedThreadId)) return;
     const list = itemsRef.current;
     const idx = list.findIndex((it) => it.kind === "thread" && it.thread.id === selectedThreadId);
     if (idx < 0) return;
@@ -597,6 +598,7 @@ const FocusRow = memo(function FocusRow({
   onQuick: (id: number, action: "done" | "later" | "star") => void;
 }) {
   const { t } = useTranslation();
+  const sendBadge = rowSendBadge(thread);
   const unread = thread.unreadCount > 0;
   const who = primaryCorrespondent(thread.participants, selfEmails);
   const stop = (e: MouseEvent) => e.stopPropagation();
@@ -680,6 +682,11 @@ const FocusRow = memo(function FocusRow({
         {thread.followUpDue && (
           <span className={s.noReply} title={t("common:followUp.dueHint")}>
             {t("common:followUp.noReply")}
+          </span>
+        )}
+        {sendBadge && (
+          <span className={s.sendFrom} data-tone={sendBadge.tone}>
+            {t(sendBadge.key)}
           </span>
         )}
         {thread.labels.slice(0, 2).map((id) => {

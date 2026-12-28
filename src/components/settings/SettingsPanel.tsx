@@ -47,7 +47,7 @@ import {
 } from "../../queries/hooks";
 import { commandScore } from "../../keyboard/commandScore";
 import { useUi, type SettingsTab } from "../../stores/ui";
-import { AccountsSection } from "./AccountsSettings";
+import { AccountFace, AccountsSection } from "./AccountsSettings";
 import { ThunderbirdImport } from "./ThunderbirdImport";
 import { CalendarSettings } from "./CalendarSettings";
 import { ContactsSettings } from "./ContactsSettings";
@@ -59,6 +59,8 @@ import { ThemeColorEditor } from "./ThemeColorEditor";
 import { ThemeModePicker, ZoomSteps } from "./ThemeControls";
 import { TransferSettings } from "./TransferSettings";
 import { CLIENT_LOGOS } from "./mcpLogos";
+import { OpenTracking } from "./server/OpenTracking";
+import { Protection, ServerSettings } from "./server/ServerSettings";
 import { DataLocationSettings } from "./DataLocationSettings";
 import {
   setBetaFullWidth,
@@ -149,6 +151,7 @@ const DEFAULT_SETTINGS: Settings = {
   hideTabsWithBundles: false,
   hideEmptyTabs: [],
   undoSendSeconds: 10,
+  openTracking: false,
   loadRemoteImages: false,
   aiBaseUrl: "",
   aiCertificates: {},
@@ -163,6 +166,7 @@ const DEFAULT_SETTINGS: Settings = {
   aiTierVoice: "cheap",
   googleClientId: "",
   googleClientSecret: "",
+  zoomClientId: "",
   msClientId: "",
   msClientSecret: "",
   embeddingBackend: "local",
@@ -208,6 +212,7 @@ const DEFAULT_SETTINGS: Settings = {
   mcpEnabled: false,
   mcpPort: 47823,
   mcpAllowDrafts: true,
+  mcpAllowFiles: false,
   mcpAllowSend: false,
   mcpAllowActions: false,
   mcpAllowPermanentDelete: false,
@@ -879,6 +884,17 @@ export function SettingsPanel() {
       label: t("settings:sync.background"),
       keywords:
         "background cache caching history headers content indexing failed retry",
+    },
+    {
+      tab: "sync",
+      label: t("server:opens.title"),
+      keywords: "open tracking opened read receipt pixel image seen track",
+    },
+    {
+      tab: "sync",
+      label: t("server:title"),
+      keywords:
+        "server self host connect move export transfer phone reconnect reinstall link docker pair qr device sign out always on send later raspberry nas recovery key",
     },
     {
       tab: "storage",
@@ -1671,7 +1687,14 @@ export function SettingsPanel() {
         {tab === "accounts" && <AccountsSection />}
         {tab === "accounts" && <ThunderbirdImport />}
 
-        {tab === "sync" && <SyncSection />}
+        {tab === "sync" && (
+          <>
+            <ServerSettings />
+            <SyncSection />
+            <OpenTracking />
+            <Protection />
+          </>
+        )}
       </div>
     </>
   );
@@ -2121,8 +2144,8 @@ const AI_PROVIDER_PRESETS: {
 const ABOUT_LINKS = [
   { label: "settings:about.website", url: "https://slim.email" },
   { label: "settings:about.whatsNew", url: "https://slim.email/changelog/" },
-  { label: "settings:about.sourceCode", url: "https://github.com/NextOSP/comail" },
-  { label: "settings:about.reportProblem", url: "https://github.com/NextOSP/comail/issues/new" },
+  { label: "settings:about.sourceCode", url: "https://github.com/DeanOpen/slim-email" },
+  { label: "settings:about.reportProblem", url: "https://github.com/DeanOpen/slim-email/issues/new" },
 ] as const;
 
 type UpdateCheck =
@@ -3544,6 +3567,7 @@ const SYNC_DOT: Record<SyncState, string> = {
 
 function SyncSection() {
   const { t } = useTranslation();
+  const { data: settings } = useSettings();
   const { data: accounts } = useAccounts();
   const syncStatuses = useUi((state) => state.syncStatuses);
   const replaceSyncStatuses = useUi((state) => state.replaceSyncStatuses);
@@ -3625,7 +3649,7 @@ function SyncSection() {
     (accounts ?? []).length === 0 ? (
       <EmptyState icon="repeat" title={t("settings:sync.noAccounts")} />
     ) : (
-    <SettingsGroup>
+    <SettingsGroup title={t("settings:section.accounts")}>
       {(accounts ?? []).map((account) => {
         const status: SyncStatus = syncStatuses[account.id] ?? {
           accountId: account.id,
@@ -3651,22 +3675,22 @@ function SyncSection() {
 
         return (
           <div key={account.id} className="!py-4">
-            <div className="flex items-center gap-2.5">
-              <span
-                className="size-2 shrink-0 rounded-full"
-                style={{ background: SYNC_DOT[status.state] }}
-              />
+            <div className="flex items-center gap-3">
+              <AccountFace account={account} settings={settings} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-base font-medium text-ink">
                   {account.email}
                 </div>
-                <div className="text-xs text-ink-faint">
-                  {t(`settings:accounts.provider.${account.provider}`)} ·{" "}
-                  {t(`common:syncState.${status.state}`)}
+                <div className="mt-0.5 flex items-center gap-1.5 text-sm text-ink-muted">
+                  <span
+                    className="size-1.5 shrink-0 rounded-full"
+                    style={{ background: SYNC_DOT[status.state] }}
+                  />
+                  {foreground}
                 </div>
               </div>
               {status.state === "needs_reauth" &&
-              account.provider !== "imap" ? (
+              account.authKind !== "password" ? (
                 <Button
                   variant="primary"
                   size="sm"
@@ -3704,51 +3728,39 @@ function SyncSection() {
               )}
             </div>
 
-            <div className="mt-4 grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-3 border-t border-hairline pt-3 text-sm">
-              <span className="text-ink-faint">
-                {t("settings:sync.foreground")}
-              </span>
-              <span className="text-ink">{foreground}</span>
-
-              <span className="text-ink-faint">
-                {t("settings:sync.background")}
-              </span>
-              {background ? (
-                <div className="min-w-0">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-ink">
-                      {phaseLabel(background.phase)}
-                    </span>
-                    <span className="shrink-0 tabular-nums text-ink-muted">
-                      {t("settings:sync.progress", {
-                        done: background.done.toLocaleString(),
-                        total: background.total.toLocaleString(),
-                      })}
-                    </span>
-                  </div>
+            {background && (
+              <div className="mt-3 pl-12">
+                <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
+                  <span>{phaseLabel(background.phase)}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {t("settings:sync.progress", {
+                      done: background.done.toLocaleString(),
+                      total: background.total.toLocaleString(),
+                    })}
+                  </span>
+                </div>
+                <div
+                  className="mt-1.5 h-1 overflow-hidden rounded-full bg-bg3"
+                  role="progressbar"
+                  aria-label={phaseLabel(background.phase)}
+                  aria-valuemin={0}
+                  aria-valuemax={background.total}
+                  aria-valuenow={Math.min(background.done, background.total)}
+                >
                   <div
-                    className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg3"
-                    role="progressbar"
-                    aria-label={phaseLabel(background.phase)}
-                    aria-valuemin={0}
-                    aria-valuemax={background.total}
-                    aria-valuenow={Math.min(background.done, background.total)}
-                  >
-                    <div
-                      className={`co-progress-fill h-full rounded-full bg-accent${
-                        percent < 100 ? " is-loading" : ""
-                      }`}
-                      style={{ width: `${percent}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 text-xs text-ink-faint">
+                    className={`co-progress-fill h-full rounded-full bg-accent${
+                      percent < 100 ? " is-loading" : ""
+                    }`}
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+                {background.failed > 0 && (
+                  <div className="mt-1.5 text-xs text-danger">
                     {t("settings:sync.failed", { count: background.failed })}
                   </div>
-                </div>
-              ) : (
-                <span className="text-ink">{t("settings:sync.complete")}</span>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         );
       })}

@@ -1,6 +1,7 @@
 use crate::error::{CoreError, Result};
 use crate::mime::{MimePlan, PlannedAttachment};
 use crate::models::*;
+use crate::open_tracking;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_addrs;
@@ -224,8 +225,8 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         "INSERT INTO messages (account_id, thread_id, folder_id, uid, message_id, gm_msgid, gm_thrid,
             subject, from_name, from_addr, to_json, cc_json, bcc_json, date, internal_date,
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
-            list_unsubscribe, list_unsubscribe_post, sender_addr)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+            list_unsubscribe, list_unsubscribe_post, sender_addr, id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
         params![
             m.account_id,
             thread_id,
@@ -253,6 +254,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             m.list_unsubscribe,
             m.list_unsubscribe_post,
             m.sender_addr,
+            crate::replication::schema::local_id(conn)?,
         ],
     )?;
     let id = conn.last_insert_rowid();
@@ -393,6 +395,10 @@ pub fn store_body(
     has_attachments: bool,
     snippet: Option<&str>,
 ) -> Result<()> {
+    let html_body = match html_body {
+        Some(html) => Some(open_tracking::OwnImages::load(conn)?.removed(html.to_owned())),
+        None => None,
+    };
     conn.execute(
         "INSERT INTO message_bodies (message_id, text_body, html_body) VALUES (?1,?2,?3)
          ON CONFLICT(message_id) DO UPDATE SET text_body = excluded.text_body, html_body = excluded.html_body",
@@ -1022,8 +1028,24 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         send_state: row.get("send_state")?,
         send_error: row.get("send_error")?,
         send_at: row.get("send_at")?,
+        send_from: row.get("send_from")?,
         verification_code,
+        opens: None,
     })
+}
+
+/// What a row alone can't say about a message, and its text without images
+/// that would count the owner's own look at it.
+fn finish_detail(
+    conn: &Connection,
+    own: &open_tracking::OwnImages,
+    detail: &mut MessageDetail,
+) -> Result<()> {
+    detail.html_body = detail.html_body.take().map(|html| own.removed(html));
+    if detail.is_outgoing {
+        detail.opens = open_tracking::opens(conn, detail.id)?;
+    }
+    Ok(())
 }
 
 /// Correlated-subquery columns that annotate a draft with the state of its
@@ -1032,17 +1054,10 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
 /// active send action. Kept as a shared fragment so `detail` and
 /// `list_for_thread` expose the same columns `detail_from_row` reads.
 const SEND_STATE_COLS: &str = "
-    (SELECT CASE WHEN pa.kind = 'file_sent' THEN 'filing'
-                 WHEN pa.state = 'inflight' AND pa.send_phase IS NOT NULL THEN 'sending'
-                 WHEN pa.state = 'failed' AND pa.send_phase = 'dispatching' THEN 'unconfirmed'
-                 WHEN pa.state = 'failed' AND pa.send_phase = 'accepted' THEN 'accepted'
-                 WHEN pa.state = 'failed' OR pa.last_error IS NOT NULL
-                 THEN 'failed' ELSE 'queued' END
-     FROM pending_actions pa
-     WHERE pa.message_id = m.id AND ((m.is_draft = 1 AND pa.kind = 'send'
-       AND pa.state IN ('pending', 'inflight', 'failed')) OR (m.is_draft = 0 AND pa.kind = 'file_sent'
-       AND pa.state IN ('pending', 'inflight')))
-     ORDER BY (pa.state IN ('pending', 'inflight') OR pa.send_phase IS NOT NULL) DESC, pa.id DESC LIMIT 1) AS send_state,
+    (SELECT s.send_state FROM send_states s
+     WHERE s.message_id = m.id AND ((m.is_draft = 1 AND s.kind = 'send')
+       OR (m.is_draft = 0 AND s.kind = 'file_sent' AND s.state <> 'failed'))
+     ORDER BY s.active DESC, s.id DESC LIMIT 1) AS send_state,
     (SELECT pa.last_error
      FROM pending_actions pa
      WHERE pa.message_id = m.id AND pa.kind = 'send'
@@ -1050,8 +1065,11 @@ const SEND_STATE_COLS: &str = "
      ORDER BY (pa.state IN ('pending', 'inflight') OR pa.send_phase IS NOT NULL) DESC, pa.id DESC LIMIT 1) AS send_error,
     (SELECT pa.not_before
      FROM pending_actions pa
-     WHERE pa.message_id = m.id AND m.is_draft = 1 AND pa.kind = 'send' AND pa.state = 'pending'
-     ORDER BY pa.id DESC LIMIT 1) AS send_at";
+     WHERE pa.message_id = m.id AND m.is_draft = 1 AND pa.kind = 'send'
+       AND (pa.state = 'pending' OR (pa.state = 'failed' AND pa.left_as = 'server'))
+     ORDER BY pa.id DESC LIMIT 1) AS send_at,
+    (SELECT pa.send_from FROM queued_sends pa WHERE pa.message_id = m.id AND m.is_draft = 1)
+      AS send_from";
 
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
@@ -1083,6 +1101,7 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .query_row(params![id], detail_from_row)
         .optional()?
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
+    finish_detail(conn, &open_tracking::OwnImages::load(conn)?, &mut detail)?;
 
     let mut astmt = conn.prepare(
         "SELECT id, filename, mime_type, size, is_inline FROM attachments WHERE message_id = ?1",
@@ -1115,6 +1134,10 @@ pub(crate) fn list_for_thread_scoped(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if out.is_empty() {
         return Ok(out);
+    }
+    let own = open_tracking::OwnImages::load(conn)?;
+    for detail in &mut out {
+        finish_detail(conn, &own, detail)?;
     }
 
     let mut astmt = conn.prepare(

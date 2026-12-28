@@ -121,6 +121,8 @@ async fn exact_identity_search_and_chained_move_with_missing_uid() {
         bus: core.bus.clone(),
         paths: Arc::new(paths),
         tokens: TokenProvider::new(),
+        send_fence: None,
+        last_checked: None,
     };
     let config = core
         .db

@@ -9,7 +9,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         .as_deref()
         .and_then(|j| serde_json::from_str(j).ok())
         .unwrap_or_default();
-    Ok(CalendarEvent {
+    let mut event = CalendarEvent {
         id: row.get("id")?,
         account_id: row.get("account_id")?,
         message_id: row.get("message_id")?,
@@ -30,7 +30,16 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         all_day: row.get::<_, i64>("all_day")? != 0,
         status: row.get("status")?,
         method: row.get("method")?,
-    })
+        // Migration 43 reads events before migration 69 adds this column.
+        meeting_provider: match row.get("meeting_provider") {
+            Err(rusqlite::Error::InvalidColumnName(_)) => None,
+            found => found?,
+        },
+        meeting_pending: false,
+        sync_error: None,
+    };
+    event.meeting_pending = event.meeting_provider.is_some() && event.join_url.is_none();
+    Ok(event)
 }
 
 /// A separately mailed change to one occurrence of a recurring invitation.
@@ -392,7 +401,9 @@ pub fn upsert_remote(
                     deleted = 0,
                     calendar_id = ?2, caldav_href = ?3, etag = ?4, ical_raw = ?5,
                     summary = ?6, location = ?7, organizer = ?8, description = ?9,
-                    attendees_json = ?10, join_url = ?11, sequence = ?12,
+                    attendees_json = ?10,
+                    join_url = COALESCE(?11, CASE WHEN meeting_provider = 'zoom' THEN join_url END),
+                    sequence = ?12,
                     rrule = ?13, tzid = ?14, starts_at = ?15, ends_at = ?16,
                     all_day = ?17,
                     status = CASE WHEN last_invite_cancelled = 1 AND status = 'CANCELLED'
@@ -480,8 +491,8 @@ pub fn insert_local(
         "INSERT INTO calendar_events
             (account_id, calendar_id, ical_uid, method, summary, location, organizer,
              description, attendees_json, join_url, is_local,
-             starts_at, ends_at, all_day, status)
-         VALUES (?1,?2,?3,'REQUEST',?4,?5,?6,?7,?8,?9,1,?10,?11,?12,'CONFIRMED')",
+             starts_at, ends_at, all_day, status, id)
+         VALUES (?1,?2,?3,'REQUEST',?4,?5,?6,?7,?8,?9,1,?10,?11,?12,'CONFIRMED',?13)",
         params![
             account_id,
             calendar_id,
@@ -495,6 +506,7 @@ pub fn insert_local(
             starts_at,
             ends_at,
             all_day as i64,
+            crate::replication::schema::local_id(conn)?,
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -565,6 +577,57 @@ pub(crate) fn update_local_fields_in(
             attendees_to_json(attendees)?,
             graph_base,
         ],
+    )?;
+    Ok(())
+}
+
+/// Record which service hosts an event's meeting, and its link once known.
+pub fn set_meeting(
+    conn: &Connection,
+    event_id: i64,
+    provider: Option<&str>,
+    join_url: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET meeting_provider = ?2, join_url = ?3 WHERE id = ?1",
+        params![event_id, provider, join_url],
+    )?;
+    Ok(())
+}
+
+/// The id a meeting service knows this event's meeting by.
+pub fn set_meeting_ref(conn: &Connection, event_id: i64, meeting_ref: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET meeting_ref = ?2 WHERE id = ?1",
+        params![event_id, meeting_ref],
+    )?;
+    Ok(())
+}
+
+pub fn meeting_ref(conn: &Connection, event_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT meeting_ref FROM calendar_events WHERE id = ?1",
+            [event_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Outlook decides whether an event it holds is a Teams meeting. Rows with
+/// unsent edits keep their own answer until those are pushed.
+pub fn set_remote_teams(
+    conn: &Connection,
+    calendar_id: i64,
+    href: &str,
+    teams: bool,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET meeting_provider = CASE WHEN ?3 THEN 'teams' END
+         WHERE calendar_id = ?1 AND caldav_href = ?2 AND dirty = 0 AND deleted = 0
+           AND meeting_provider IS NOT 'zoom'",
+        params![calendar_id, href, teams],
     )?;
     Ok(())
 }
@@ -770,10 +833,13 @@ pub fn uid_and_sequence(conn: &Connection, event_id: i64) -> Result<Option<(Stri
     Ok(rows.next().transpose()?)
 }
 
+/// Events in calendars the user turned off stay stored, so turning one back on
+/// restores them, but they are left out here and in the reminder queries.
 pub fn list_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
     let mut stmt = conn.prepare(
         "SELECT * FROM calendar_events
          WHERE deleted = 0 AND starts_at < ?2
+           AND (calendar_id IS NULL OR calendar_id IN (SELECT id FROM calendars WHERE enabled = 1))
            AND (starts_at >= ?1 OR COALESCE(ends_at, starts_at + 1800000) > ?1)
          ORDER BY starts_at ASC",
     )?;
@@ -794,6 +860,7 @@ pub fn recurring_masters(conn: &Connection, end_ms: i64) -> Result<Vec<SyncRow>>
            ON ex.account_id = m.account_id AND ex.ical_uid = m.ical_uid
              AND ex.sequence >= COALESCE(m.last_invite_sequence, 0)
          WHERE m.deleted = 0 AND m.rrule IS NOT NULL
+           AND (m.calendar_id IS NULL OR m.calendar_id IN (SELECT id FROM calendars WHERE enabled = 1))
            AND (m.starts_at < ?1 OR ex.starts_at < ?1 OR m.ical_raw IS NOT NULL)
          ORDER BY m.id",
     )?;
@@ -839,6 +906,7 @@ pub fn upcoming_for_notify(
     let mut stmt = conn.prepare(
         "SELECT * FROM calendar_events
          WHERE deleted = 0 AND all_day = 0 AND rrule IS NULL
+           AND (calendar_id IS NULL OR calendar_id IN (SELECT id FROM calendars WHERE enabled = 1))
            AND COALESCE(status,'') != 'CANCELLED'
            AND COALESCE(rsvp_status,'') != 'DECLINED'
            AND starts_at > ?1 AND starts_at <= ?1 + ?2
@@ -1035,6 +1103,7 @@ END:VCALENDAR";
         )
         .unwrap();
         let edit = UpdateEventArgs {
+            online_meeting: None,
             event_id: id,
             expected: Some(crate::models::CalendarEditSnapshot::from(&opening)),
             summary: "New title".into(),
@@ -1079,6 +1148,7 @@ END:VCALENDAR";
         .unwrap();
         let opening = get(&conn, id).unwrap().unwrap();
         let mut proposal = UpdateEventArgs {
+            online_meeting: None,
             event_id: id,
             expected: Some(crate::models::CalendarEditSnapshot::from(&opening)),
             summary: "New title".into(),
@@ -1139,6 +1209,7 @@ END:VCALENDAR";
 
         // Local edit bumps sequence and flags dirty.
         let args = UpdateEventArgs {
+            online_meeting: None,
             expected: None,
             event_id: id,
             summary: "Edited".into(),
@@ -1803,6 +1874,35 @@ END:VCALENDAR";
         assert_eq!(n, 1);
         let ev = &for_message(&c, msg).unwrap()[0];
         assert_eq!(ev.calendar_id, Some(cal));
+    }
+
+    #[test]
+    fn turned_off_calendars_leave_the_grid_and_reminders() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute_batch(
+            "INSERT INTO calendars (id, account_id, url) VALUES (1, 1, 'https://cal/on/'),
+                                                               (2, 1, 'https://cal/off/');
+             INSERT INTO calendar_events (account_id, calendar_id, ical_uid, starts_at, rrule) VALUES
+                (1, NULL, 'local', 1000, NULL),
+                (1, 1, 'on', 1000, NULL), (1, 1, 'on-weekly', 1000, 'FREQ=WEEKLY'),
+                (1, 2, 'off', 1000, NULL), (1, 2, 'off-weekly', 1000, 'FREQ=WEEKLY');",
+        )
+        .unwrap();
+        let counts = || {
+            (
+                list_range(&c, 0, 2000).unwrap().len(),
+                recurring_masters(&c, 2000).unwrap().len(),
+                upcoming_for_notify(&c, 0, 2000).unwrap().len(),
+            )
+        };
+        assert_eq!(counts(), (5, 2, 3));
+
+        crate::db::repo::caldav::set_calendar_enabled(&c, 2, false).unwrap();
+        assert_eq!(counts(), (3, 1, 2));
+
+        crate::db::repo::caldav::set_calendar_enabled(&c, 2, true).unwrap();
+        assert_eq!(counts(), (5, 2, 3));
     }
 
     #[test]

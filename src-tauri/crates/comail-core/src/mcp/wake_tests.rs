@@ -279,7 +279,7 @@ async fn a_subscription_can_be_narrowed_refreshed_and_ended() {
     settle(&core).await;
     assert_eq!(chatgpt.events().len(), 2);
     let id = first["id"].as_str().unwrap().to_string();
-    assert!(load_secrets(&id).await.is_err(), "secret kept");
+    assert!(load_secrets(&core, &id).await.is_err(), "secret kept");
 }
 
 #[tokio::test]

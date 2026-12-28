@@ -8,13 +8,16 @@
 
 A fast, keyboard-driven mail client for Mac, Windows, and Linux.<br>
 Your whole mailbox lives on your computer, so everything opens instantly,<br>
-search finds what you *meant*, and it all keeps working on a plane.
+search finds what you *meant*, and it all keeps working on a plane.<br>
+Now with a new look, and on its way to iPhone and Android.
 
 No account. No subscription. No telemetry. Free and open source.
 
-[**Download**](https://github.com/NextOSP/comail/releases/latest) ·
+[**Download**](https://github.com/DeanOpen/slim-email/releases/latest) ·
+[New look](#the-new-look) ·
+[Mobile](#coming-to-your-phone) ·
 [What's new](CHANGELOG.md) ·
-[Report a bug](https://github.com/NextOSP/comail/issues)
+[Report a bug](https://github.com/DeanOpen/slim-email/issues)
 
 <a href="https://www.producthunt.com/products/comail?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-comail" target="_blank" rel="noopener noreferrer"><img alt="Slim Email (formerly Comail) - Blazing fast email client with keyboard shortcuts | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1195344&amp;theme=light&amp;t=1784029150595"></a>
 
@@ -25,10 +28,10 @@ No account. No subscription. No telemetry. Free and open source.
   <img alt="Slim Email's Focus layout: one calm column of mail, inbox tabs with counts, and a floating command bar" src="docs/screenshots/inbox.png">
 </picture>
 
-## Meet the Focus layout
+## The new look
 
-A calmer way to read mail, built for the keyboard. Turn it on in
-**Settings > Appearance > Focus layout** (beta).
+The Focus layout is a calmer way to read mail, built for the keyboard.
+Turn it on in **Settings > Appearance**: under Layout, choose **Focus** (beta).
 
 - **One column, no clutter.** No sidebar. Your inbox tabs sit in the top bar
   with live unread counts, and every view, label and folder is one menu or
@@ -55,27 +58,77 @@ A calmer way to read mail, built for the keyboard. Turn it on in
   </tr>
 </table>
 
-Prefer the dense classic list with a sidebar? It's still there, and so is the
-avatar layout with sender photos and bundled tabs. Switch any time in
-**Settings > Appearance**.
+### Or pick another layout
 
-<details>
-<summary>See the classic layout</summary>
+**Classic** is the dense list. **Three panes** keeps the menu, your mail and
+the open email side by side. Switch any time in **Settings > Appearance**.
 
-![Slim Email's classic layout with sender photos and bundled tabs](docs/screenshots/classic.png)
+<table>
+  <tr>
+    <td width="50%"><img alt="The Three panes layout, with the mail list on the left and an open conversation beside it" src="docs/screenshots/three-panes.png"></td>
+    <td width="50%"><img alt="The Classic layout in the dark theme, with inbox tabs, bundled senders and photos" src="docs/screenshots/classic.png"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Three panes</sub></td>
+    <td align="center"><sub>Classic</sub></td>
+  </tr>
+</table>
 
-</details>
+## Coming to your phone
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/DeanOpen/slim-email-mobile/main/docs/images/unfold-dark.webp">
+  <img alt="An iPhone Duo and a Galaxy Z Fold8 opening side by side: the email stays on the right half and the inbox comes into view on the left" src="https://raw.githubusercontent.com/DeanOpen/slim-email-mobile/main/docs/images/unfold-light.webp" width="100%">
+</picture>
+
+Slim Email for iPhone and Android has the new look, rebuilt for touch. It isn't
+in the stores yet, but you can try the
+[Android beta](https://github.com/DeanOpen/slim-email-mobile/releases): download
+the `.apk` (Android 8 or newer). iPhone comes later.
+
+- **Made for one hand.** Tabs and New email sit at the bottom, where your thumb
+  is. Swipe a row to archive or snooze it.
+- **Made for phones that fold.** On iPhone Duo, Galaxy Z Fold8 and Z Fold8
+  Ultra, open the phone and the email you were reading moves over beside your
+  inbox. Set it down half open and the actions become large buttons.
+- **A desktop with Samsung DeX.** On a monitor it spreads out, with right-click
+  menus and panes you can resize.
+- **Full keyboard support.** Connect a keyboard and the desktop app's shortcuts
+  work, and you can change them.
+
+<table>
+  <tr>
+    <td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/DeanOpen/slim-email-mobile/main/docs/images/half-dark.webp">
+  <img alt="A Galaxy Z Fold8 Ultra half open, with the email upright and large buttons on the flat half" src="https://raw.githubusercontent.com/DeanOpen/slim-email-mobile/main/docs/images/half-light.webp" width="100%">
+</picture></td>
+    <td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/DeanOpen/slim-email-mobile/main/docs/images/desk-dark.webp">
+  <img alt="Slim Email on a monitor through Samsung DeX, with a keyboard and the phone it runs on" src="https://raw.githubusercontent.com/DeanOpen/slim-email-mobile/main/docs/images/desk-light.webp" width="100%">
+</picture></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Half open: read above, act below</sub></td>
+    <td align="center"><sub>Samsung DeX with a keyboard</sub></td>
+  </tr>
+</table>
+
+The mobile apps will be a paid extra. The desktop app stays free.
+
+<sub>iPhone is a trademark of Apple Inc. Galaxy, Galaxy Z Fold and Samsung DeX are trademarks of Samsung Electronics.</sub>
 
 ## Get Slim Email
 
 Grab the installer for your platform from the
-[latest release](https://github.com/NextOSP/comail/releases/latest):
+[latest release](https://github.com/DeanOpen/slim-email/releases/latest):
 
 | Platform | Download |
 | --- | --- |
 | **macOS** | `.dmg` (universal, Apple Silicon and Intel) |
 | **Windows** | NSIS setup `.exe` |
 | **Linux** | `.deb` or `.AppImage` |
+| **Android** (beta) | [`.apk`](https://github.com/DeanOpen/slim-email-mobile/releases) |
+| **iPhone** | [In the works](#coming-to-your-phone) |
 
 On macOS you can also install it with [Homebrew](https://brew.sh):
 
@@ -332,7 +385,7 @@ French, Chinese, and Vietnamese, and native builds for all three desktop
 platforms. Everything is a switch away in Settings, with search that jumps
 straight to the option you want:
 
-![Slim Email settings: Focus layout, widths, theme and accent color](docs/screenshots/settings.png)
+![Slim Email's Appearance settings: Classic, Three panes or Focus, and the options for Focus](docs/screenshots/settings.png)
 
 ## The new name
 
@@ -340,8 +393,7 @@ Comail is now called Slim Email. Updating needs nothing from you: the app
 updates itself as before, and your mail, accounts and settings stay where they
 are. Search for either name to find it: Spotlight, the Windows Start menu and
 Linux app launchers find Slim Email when you type "Comail". Places that use the
-old name as an ID keep it so nothing breaks: the GitHub repository
-(`NextOSP/comail`), the Homebrew cask (`comail`), the MCP server (`comail`)
+old name as an ID keep it so nothing breaks: the Homebrew cask (`comail`), the MCP server (`comail`)
 and the app's data folder.
 
 On a Mac you updated from Comail, the app keeps its file name, `Comail.app`.
@@ -363,8 +415,16 @@ choose More info → Run anyway in SmartScreen.
 
 Gmail and Microsoft 365 sign in with OAuth using your own (free) app
 registration - a one-time, ten-minute setup with a full walkthrough in
-[docs/oauth-setup.md](docs/oauth-setup.md). Everyone else just uses an app
-password.
+[docs/oauth-setup.md](docs/oauth-setup.md). It also covers the Outlook calendar and
+Teams meetings. Everyone else just uses an app password.
+
+Where the pictures next to senders come from, and how to show your colleagues'
+photos: [docs/profile-pictures.md](docs/profile-pictures.md).
+
+## Your own server
+
+Keep your mail in sync between your computers and phone with a server you run
+yourself: [how to set it up](https://github.com/DeanOpen/slim-email-server/blob/master/docs/setup.md).
 
 ## For developers
 
@@ -378,7 +438,7 @@ architecture notes, and the release process live in
 Got feedback, a bug, an idea, or just want to talk? Reach out at
 [hello@deanoss.com](mailto:hello@deanoss.com). Bug reports and feature requests
 are also welcome on the
-[issue tracker](https://github.com/NextOSP/comail/issues).
+[issue tracker](https://github.com/DeanOpen/slim-email/issues).
 
 ## License
 

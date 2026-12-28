@@ -32,6 +32,7 @@ Either method works. Environment variables win if both are set.
 
 - [Part 1: Google (Gmail)](#part-1-google-gmail)
 - [Part 2: Microsoft (Outlook.com / Microsoft 365)](#part-2-microsoft-outlookcom--microsoft-365)
+- [Zoom meetings (optional)](#zoom-meetings-optional)
 - [Part 3: Testing the flow end to end](#part-3-testing-the-flow-end-to-end)
 - [Troubleshooting](#troubleshooting)
 - [Where things are stored](#where-things-are-stored)
@@ -182,36 +183,43 @@ mailbox's own credentials and your tenant's policies, not by this switch.
 
 ### Step 2 &middot; Add API permissions
 
-1. In the app: **API permissions** &rarr; **Add a permission** &rarr;
-   **Microsoft Graph**.
-2. You now get two big boxes: **Delegated permissions** and **Application
-   permissions**. Pick **Delegated**, because Slim Email accesses mail *as the
-   signed-in user*.
-3. Use the search field to find and tick each of these five:
+1. Open your app in Entra (**Entra ID** &rarr; **App registrations** &rarr;
+   **Slim Email**) and choose **API permissions** in its menu.
+2. Click **Add a permission** &rarr; **Microsoft Graph** &rarr; **Delegated
+   permissions**.
+3. In the search field, type each name below and tick it. Clear the field before
+   the next one; what you ticked stays ticked.
 
-   | Permission | Why |
-   | --- | --- |
-   | `IMAP.AccessAsUser.All` | Read and manage mail over IMAP |
-   | `SMTP.Send` | Send mail |
-   | `offline_access` | Refresh token, so you are not re-prompted to sign in |
-   | `openid` | Sign-in itself |
-   | `email` | Lets Slim Email read the account's address to label the account |
+   | Type this | What it is for | Needed? |
+   | --- | --- | --- |
+   | `IMAP.AccessAsUser.All` | Read and organize mail | Yes |
+   | `SMTP.Send` | Send mail | Yes |
+   | `offline_access` | Stay signed in | Yes |
+   | `openid` | Sign in | Yes |
+   | `email` | Know which address signed in | Yes |
+   | `profile` | Sign in | Yes |
+   | `Calendars.ReadWrite` | Outlook calendar **and Teams meetings** | For the calendar and Teams |
+   | `User.ReadBasic.All` | Photos of your colleagues | Only if you want them ([profile pictures](profile-pictures.md)) |
 
-4. Click **Add permissions**. The default `User.Read` that Entra adds on
-   registration is harmless, so leave it.
+4. Click **Add permissions** at the bottom.
+5. Check that everything you ticked is now under **Configured permissions**.
+   `User.Read` is there from the start; leave it.
+
+> [!IMPORTANT]
+> **Don't search for "teams".** No permission with that name is needed. Outlook
+> creates the Teams meeting together with the event, so `Calendars.ReadWrite` is
+> enough. Take that one, not `Calendars.ReadWrite.Shared`.
 
 > [!TIP]
-> If you pick **Application** by mistake, the permission list looks completely
-> different: searching "email" turns up AccessReview, Agent\*, and other
-> unrelated Graph APIs, and none of the five above exist. That mismatch is the
-> tell that you are in the wrong box.
+> Can't find these names? You are probably in **Application permissions**. Go
+> back and choose **Delegated permissions**.
 
 ### Step 3 &middot; Admin consent: who needs it?
 
 | Account kind | Who needs to consent |
 | --- | --- |
 | **Personal Outlook.com** | Nobody. The user accepts the consent prompt at first sign-in. Ignore the "Grant admin consent" button and its warning banner. |
-| **Your own Microsoft 365 tenant** | None of the five permissions requires admin consent by default, but many tenants require admin approval for *any* new app. See the note below. |
+| **Your own Microsoft 365 tenant** | None of these permissions requires admin consent by default, but many tenants require admin approval for *any* new app. See the note below. |
 | **Other people's tenants** (distributing your build) | Their admins may need to do the same on their side; nothing you can pre-configure here. |
 
 > [!NOTE]
@@ -220,17 +228,89 @@ mailbox's own credentials and your tenant's policies, not by this switch.
 > page, or approve it once through the consent request that Microsoft emails
 > them.
 
+> [!WARNING]
+> **Before you click Grant admin consent**, look at **Other permissions granted**
+> at the bottom of the page. Granting can take away permissions listed only
+> there. If one you need is among them, such as `Calendars.ReadWrite`, add it
+> under **Configured permissions** first (Step 2).
+
 ### Step 4 &middot; Enter the value in Slim Email
 
 Settings (`Cmd/Ctrl` + `,`) &rarr; **OAuth apps** &rarr; paste the Application
 (client) ID into **Microsoft client ID**. Then Settings &rarr; **Accounts**
 &rarr; **Sign in with Microsoft**.
 
+Once the ID is filled in, **Open this app in Microsoft Entra** below it takes you
+to your app's page, for example to add a permission later.
+
 > [!WARNING]
 > **Microsoft 365 note.** Some tenants disable IMAP/SMTP AUTH per-mailbox. If
 > sign-in succeeds but sync errors, the tenant admin needs to enable IMAP and
 > Authenticated SMTP for the mailbox (Microsoft 365 admin center &rarr; user
 > &rarr; Mail &rarr; Manage email apps).
+
+### Step 5 &middot; Connect the calendar (for Teams meetings)
+
+Signing in connects your mail. The calendar is a second, one-time step:
+
+- **On the computer:** Settings &rarr; **Calendar** &rarr; **Connect Microsoft
+  Calendar**.
+- **On the phone:** Settings &rarr; **Calendar** &rarr; **Microsoft Calendar**
+  &rarr; **Connect**. Or create an event, choose **Microsoft Teams**, and tap
+  **Connect Outlook and save** (version 0.0.13 or newer).
+
+Microsoft asks for your permission in the browser. After that, choose
+**Microsoft Teams** in an event and save: the meeting and its link are created in
+your Outlook calendar. Teams must be part of your Microsoft account.
+
+**With your own Slim Email server**, connect it once, on any device. The redirect
+address stays `http://localhost`; don't add the server's address in Entra.
+
+---
+
+## Zoom meetings (optional)
+
+Slim Email creates Zoom meetings on your own Zoom account. A one-click
+connection through an official Slim Email app is prepared but not available
+yet, so for now you register an app yourself. When your own client ID is filled
+in, it is always the one used. Changing it means connecting again, because a
+Zoom sign-in belongs to one app.
+
+1. In the [Zoom App Marketplace](https://marketplace.zoom.us/develop/create)
+   choose **General App**, managed by the **user**.
+2. Under **App credentials**, turn on **Use public client OAuth**. Copy the
+   **Public client ID** that appears; it differs from the client ID above it.
+   Under **OAuth information**, enter this address, exactly, as the **PKCE
+   OAuth Redirect URL**:
+
+   ```text
+   http://127.0.0.1:47823/
+   ```
+
+   Zoom refuses it as the **OAuth redirect URL**, which Slim Email doesn't use
+   but Zoom requires: enter an `https` address of your own there and in the
+   **OAuth allow lists**. For the same reason, signing in with a client secret
+   doesn't work.
+
+3. Add the scopes for your own meetings:
+
+   | Scope | Why |
+   | --- | --- |
+   | `meeting:write:meeting` | Create the meeting with the event |
+   | `meeting:update:meeting` | Follow a new time, title or notes |
+   | `meeting:delete:meeting` | Delete the meeting with the event |
+
+4. On **Local Test**, choose **Add App Now** and allow it. In Slim Email, use
+   the public client ID and leave the secret empty.
+5. In Slim Email: Settings &rarr; **OAuth apps** &rarr; **Zoom**, fill in **Use
+   your own Zoom app**, then choose **Connect Zoom**.
+
+> [!NOTE]
+> **Not tried with a real Zoom account yet.**
+> An app you haven't published works only with the Zoom account that created it.
+
+The sign-in is kept in the system keychain. Slim Email never reads or stores the
+host's start link, only the link guests join with.
 
 ---
 
@@ -278,6 +358,7 @@ Settings (`Cmd/Ctrl` + `,`) &rarr; **OAuth apps** &rarr; paste the Application
 | **`AADSTS50011` redirect mismatch (Microsoft)** | The `http://localhost` redirect URI is missing, or was added under "Web" instead of "Mobile and desktop applications". |
 | **`AADSTS50194` "not configured as multi-tenant" (Microsoft)** | The app registration's account type is Single tenant. Slim Email signs in through the `/common` endpoint, which needs **multitenant + personal** (Part 2, Step 1). Fix under **Authentication** &rarr; **Supported account types**, or in the **Manifest** set `signInAudience` to `AzureADandPersonalMicrosoftAccount`. |
 | **`AADSTS9002331` (Microsoft, personal account)** | The registration excludes personal Microsoft accounts; same fix as above. |
+| **A Teams meeting can't be saved** | The Outlook calendar isn't connected (Part 2, Step 5), or `Calendars.ReadWrite` is missing (Part 2, Step 2). |
 | **"Need admin approval" (Microsoft work account)** | The tenant requires admin consent for new apps; see Part 2, Step 3. |
 | **Account works, then dies after ~7 days (Google)** | Consent screen still in Testing. Publish to Production (Part 1, Step 2 note). |
 | **Browser never opens** | The URL is also logged; check the terminal running `pnpm tauri dev` (look for the `accounts.google.com` / `login.microsoftonline.com` URL and open it by hand). |

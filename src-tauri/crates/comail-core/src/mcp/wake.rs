@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Core;
-use crate::accounts::credentials::{self, Slot};
+use crate::accounts::credentials::Slot;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -395,8 +395,11 @@ struct Secrets {
     previous: Option<(String, i64)>,
 }
 
-async fn load_secrets(sub: &str) -> Result<Secrets> {
-    let stored = credentials::load_async(0, Slot::McpEventSecret(sub.into())).await?;
+async fn load_secrets(core: &Core, sub: &str) -> Result<Secrets> {
+    let stored = core
+        .credentials()
+        .load_async(0, Slot::McpEventSecret(sub.into()))
+        .await?;
     Ok(serde_json::from_str(&stored)?)
 }
 
@@ -454,7 +457,7 @@ async fn subscribe(core: &Core, params: &Value) -> std::result::Result<Value, Rp
     let ttl = params["ttlMs"]
         .as_f64()
         .map_or(TTL_MAX, |ms| (ms as i64).clamp(TTL_MIN, TTL_MAX));
-    let previous = match load_secrets(&id).await {
+    let previous = match load_secrets(core, &id).await {
         Ok(old) if exists && old.current != secret => Some((old.current, now + ROTATION)),
         Ok(old) if exists => old.previous.filter(|(_, until)| *until > now),
         _ => None,
@@ -464,7 +467,9 @@ async fn subscribe(core: &Core, params: &Value) -> std::result::Result<Value, Rp
         previous,
     };
     let entry = serde_json::to_string(&entry).map_err(CoreError::from)?;
-    credentials::store_async(0, Slot::McpEventSecret(id.clone()), entry).await?;
+    core.credentials()
+        .store_async(0, Slot::McpEventSecret(id.clone()), entry)
+        .await?;
     let (sub, target) = (id.clone(), url.to_string());
     core.db
         .write(move |conn| {
@@ -717,7 +722,7 @@ async fn attempt(core: &Core, wake: &Due) -> Result<Outcome> {
     let Ok(url) = url::Url::parse(&url) else {
         return Ok(Outcome::Failed("bad callback URL".into()));
     };
-    let secrets = match load_secrets(&wake.sub).await {
+    let secrets = match load_secrets(core, &wake.sub).await {
         Ok(secrets) => secrets,
         Err(e) => return Ok(Outcome::Retry(format!("signing secret: {e}"))),
     };
@@ -817,7 +822,9 @@ impl Core {
             .await?;
         // Whether or not there was a row: an earlier try may have got no
         // further than that.
-        credentials::delete_async(0, Slot::McpEventSecret(id)).await
+        self.credentials()
+            .delete_async(0, Slot::McpEventSecret(id))
+            .await
     }
 
     /// The woken chat says it is done with `events`, or, with `error`, that it

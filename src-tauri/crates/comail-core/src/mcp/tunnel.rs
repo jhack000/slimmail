@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 use super::child::{self, Confined};
 use super::wake::{WakeDelivery, WakeSubscription};
 use crate::Core;
-use crate::accounts::credentials::{self, Slot};
+use crate::accounts::credentials::Slot;
 use crate::error::{CoreError, Result};
 
 const RELEASE: &str = "https://api.github.com/repos/openai/tunnel-client/releases/latest";
@@ -166,7 +166,7 @@ impl Core {
         if let Some(known) = *self.mcp.tunnel.key_set.lock().unwrap() {
             return known;
         }
-        let found = match credentials::load_async(0, Slot::McpTunnelKey).await {
+        let found = match self.credentials().load_async(0, Slot::McpTunnelKey).await {
             Ok(key) => !key.is_empty(),
             Err(CoreError::Auth(_)) => false,
             // Locked, or not up yet after a login: not an answer to remember.
@@ -211,14 +211,18 @@ impl Core {
     pub async fn mcp_tunnel_set_key(&self, key: String) -> Result<()> {
         let key = key.trim().to_string();
         if key.is_empty() {
-            credentials::delete_async(0, Slot::McpTunnelKey).await?;
+            self.credentials()
+                .delete_async(0, Slot::McpTunnelKey)
+                .await?;
         } else {
             if !valid_key(&key) {
                 return Err(CoreError::Other(
                     "That doesn't look like an OpenAI API key (sk-...).".into(),
                 ));
             }
-            credentials::store_async(0, Slot::McpTunnelKey, key.clone()).await?;
+            self.credentials()
+                .store_async(0, Slot::McpTunnelKey, key.clone())
+                .await?;
         }
         *self.mcp.tunnel.key_set.lock().unwrap() = Some(!key.is_empty());
         self.mcp_tunnel_restart().await
@@ -280,7 +284,9 @@ impl Core {
         let token = super::new_token();
         *self.mcp.tunnel.token.lock().unwrap() = Some(token.clone());
         let (stop, stopped) = oneshot::channel();
-        let task = tokio::spawn(supervise(self.clone(), config.clone(), token, stopped));
+        let task = self
+            .tasks
+            .spawn(supervise(self.clone(), config.clone(), token, stopped));
         *session = Some(Session { config, stop, task });
         Ok(())
     }
@@ -472,7 +478,7 @@ async fn supervise(core: Core, config: Config, token: String, mut stop: oneshot:
         let started = Instant::now();
         // What is in the log so far is about earlier runs.
         let log_start = std::fs::metadata(files.log()).map_or(0, |m| m.len());
-        let launched = match credentials::load_async(0, Slot::McpTunnelKey).await {
+        let launched = match core.credentials().load_async(0, Slot::McpTunnelKey).await {
             Ok(key) => launch(&files, &config, &key, &token)
                 .map_err(|e| format!("tunnel-client could not start: {e}")),
             Err(e) => Err(format!("The OpenAI key could not be read: {e}")),

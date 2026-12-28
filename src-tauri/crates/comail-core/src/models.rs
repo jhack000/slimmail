@@ -151,6 +151,10 @@ pub struct ThreadSummary {
     pub follow_up_at: Option<i64>,
     /// That reminder came due with no reply: the thread is back in the inbox.
     pub follow_up_due: bool,
+    /// Which side sends the message queued in this thread.
+    pub send_from: Option<SendFrom>,
+    /// That message's delivery state, as [`MessageDetail::send_state`].
+    pub send_state: Option<String>,
     /// Ids of labels present on any message in the thread.
     pub labels: Vec<i64>,
 }
@@ -214,16 +218,25 @@ pub struct MessageDetail {
     /// Email address or bare domain; the UI shows it as "via <domain>".
     pub via: Option<String>,
     /// A queued draft's delivery state, or "filing" while an accepted message
-    /// awaits its private Sent copy on the server.
+    /// awaits its private Sent copy on the server. "not_sent": it waited for a
+    /// server this computer has left, which never got it; nothing sends it.
+    /// "may_still_send": a server was told to send it, but its answer was lost
+    /// before this computer stopped relying on it. It may also be sent already.
     pub send_state: Option<String>,
-    /// The last delivery error when `send_state` is `"failed"`.
+    /// The last delivery error when `send_state` is `"failed"`. For
+    /// logs and support otherwise: what a state means is in the state.
     pub send_error: Option<String>,
     /// When a queued draft is due to go out (ms epoch), so a scheduled send
     /// can show its time. `None` for anything not waiting to send.
     #[serde(default)]
     pub send_at: Option<i64>,
+    /// Which side sends a queued draft.
+    #[serde(default)]
+    pub send_from: Option<SendFrom>,
     /// One-time verification code found in received mail (see [`crate::otp`]).
     pub verification_code: Option<String>,
+    /// For a sent message that carries an image; `None` for any other.
+    pub opens: Option<Opens>,
 }
 
 /// What actually happened when the user asked to unsubscribe - the UI's toast
@@ -398,6 +411,22 @@ pub struct SaveDraftArgs {
     /// Send + done for that planned time: archive the conversation too.
     #[serde(default)]
     pub planned_done: bool,
+    /// Whether to notice when this message is opened; `Some(None)` follows the
+    /// setting. Left out by devices that don't know of it, and then what the
+    /// draft had stays.
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub track_opens: Option<Option<bool>>,
+}
+
+/// Tells a value of null (`Some(None)`) from a missing one (`None`).
+fn given<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<Option<bool>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -415,6 +444,30 @@ pub struct QueueSendArgs {
 pub struct QueueSendResult {
     pub action_id: i64,
     pub dispatch_at: i64,
+    pub send_from: SendFrom,
+}
+
+/// Which side sends a queued message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendFrom {
+    /// This engine.
+    Device,
+    /// The server, once it hears of it. Until then nobody does.
+    Waiting,
+    /// The server.
+    Server,
+}
+
+impl rusqlite::types::FromSql for SendFrom {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match value.as_str()? {
+            "device" => Ok(SendFrom::Device),
+            "waiting" => Ok(SendFrom::Waiting),
+            "server" => Ok(SendFrom::Server),
+            _ => Err(rusqlite::types::FromSqlError::InvalidType),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1150,6 +1203,18 @@ pub struct AiAutomationPlan {
     pub issues: Vec<String>,
 }
 
+/// How often a sent message's image was asked for. It says neither who opened
+/// the message nor that anyone read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opens {
+    /// ms since 1970. Both `None` while `count` is 0.
+    pub first: Option<i64>,
+    pub last: Option<i64>,
+    /// Opens at least a minute apart; it stops at 1000.
+    pub count: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -1203,6 +1268,10 @@ pub struct Settings {
     #[serde(default)]
     pub hide_empty_tabs: Vec<String>,
     pub undo_send_seconds: i64,
+    /// Notice when sent messages are opened, unless a message says otherwise.
+    /// Needs a server with an address for it: see `open_tracking`.
+    #[serde(default)]
+    pub open_tracking: bool,
     #[serde(default)]
     pub load_remote_images: bool,
     #[serde(default = "default_ai_base_url")]
@@ -1250,6 +1319,9 @@ pub struct Settings {
     /// leave this empty or Microsoft rejects the token request.
     #[serde(default)]
     pub ms_client_secret: String,
+    /// The person's own Zoom app, used to create Zoom meetings.
+    #[serde(default)]
+    pub zoom_client_id: String,
     /// Semantic-search embedding backend: "local" | "off". Local runs a small
     /// model on-device; off disables vector indexing (keyword search only).
     #[serde(default = "default_embedding_backend")]
@@ -1391,6 +1463,9 @@ pub struct Settings {
     /// MCP clients may create, edit and delete drafts (never sends).
     #[serde(default = "default_true")]
     pub mcp_allow_drafts: bool,
+    /// Attach files from this computer to drafts, by path. Never over the tunnel.
+    #[serde(default)]
+    pub mcp_allow_files: bool,
     /// MCP clients may send drafts (still subject to the undo-send delay).
     #[serde(default)]
     pub mcp_allow_send: bool,
@@ -1750,6 +1825,7 @@ impl Default for Settings {
             hide_tabs_with_bundles: false,
             hide_empty_tabs: Vec::new(),
             undo_send_seconds: 10,
+            open_tracking: false,
             load_remote_images: false,
             ai_base_url: default_ai_base_url(),
             ai_certificates: Default::default(),
@@ -1766,6 +1842,7 @@ impl Default for Settings {
             google_client_secret: String::new(),
             ms_client_id: String::new(),
             ms_client_secret: String::new(),
+            zoom_client_id: String::new(),
             embedding_backend: default_embedding_backend(),
             embedding_model: default_embedding_model(),
             ai_quick_replies: true,
@@ -1807,6 +1884,7 @@ impl Default for Settings {
             mcp_enabled: false,
             mcp_port: default_mcp_port(),
             mcp_allow_drafts: true,
+            mcp_allow_files: false,
             mcp_allow_send: false,
             mcp_allow_actions: false,
             mcp_allow_permanent_delete: false,
@@ -1966,6 +2044,17 @@ pub struct CalendarEvent {
     pub all_day: bool,
     pub status: Option<String>,
     pub method: Option<String>,
+    /// Service that hosts the meeting: "teams" | "zoom". None for no online
+    /// meeting, or a link that was only typed or pasted.
+    #[serde(default)]
+    pub meeting_provider: Option<String>,
+    /// The meeting's link is still to come, from Outlook or the server.
+    #[serde(default)]
+    pub meeting_pending: bool,
+    /// Why the change is saved here but not (fully) in the calendar or meeting
+    /// service. Only on the result of a change, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_error: Option<String>,
 }
 
 /// A discovered CalDAV calendar collection.
@@ -2013,6 +2102,23 @@ pub struct CreateEventArgs {
     /// Invites are emailed (ICS METHOD:REQUEST) to every attendee.
     #[serde(default)]
     pub attendees: Vec<Address>,
+    /// Create a real meeting with the event: "teams" (needs a Microsoft
+    /// account) or "zoom". Replaces `join_url`.
+    #[serde(default)]
+    pub online_meeting: Option<String>,
+}
+
+/// Whether Zoom meetings can be created.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoomStatus {
+    /// The official app is available for a one-click connection.
+    pub built_in: bool,
+    /// Some Zoom app is set up: the person's own, or the official one.
+    pub configured: bool,
+    pub connected: bool,
+    /// The redirect address to enter in the Zoom app.
+    pub redirect_uri: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2082,6 +2188,10 @@ pub struct UpdateEventArgs {
     /// Email an updated REQUEST ICS to attendees (organizer only).
     #[serde(default = "default_true")]
     pub notify: bool,
+    /// "teams" | "zoom" adds that meeting, "none" takes a Zoom meeting away,
+    /// None leaves whatever the event has.
+    #[serde(default)]
+    pub online_meeting: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

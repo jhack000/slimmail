@@ -13,7 +13,7 @@
 //! way Sync Now interrupts the wait immediately. Body reads and all queued
 //! mutations route directly to independent workers with their own connections.
 
-use crate::accounts::credentials::{self, Slot};
+use crate::accounts::credentials::Slot;
 use crate::config::Paths;
 use crate::db::Db;
 use crate::db::repo::{self, folders::Folder, messages::NewMessage};
@@ -190,9 +190,17 @@ pub struct SyncCtx {
     pub bus: EventBus,
     pub paths: Arc<Paths>,
     pub tokens: TokenProvider,
+    pub send_fence: Option<Arc<dyn crate::queue::SendFence>>,
+    /// On a server that announces mail: when each account's inbox had last been
+    /// looked at before this start (see [`crate::announce`]).
+    pub last_checked: Option<Arc<std::collections::HashMap<i64, i64>>>,
 }
 
-pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
+pub(crate) fn spawn_account(
+    tasks: &crate::tasks::Tasks,
+    ctx: SyncCtx,
+    config: AccountConfig,
+) -> AccountHandle {
     let (tx, rx) = mpsc::unbounded_channel();
     let (body_tx, body_rx) = mpsc::unbounded_channel();
     let (pool_tx, pool_rx) = mpsc::unbounded_channel();
@@ -200,7 +208,8 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let (action_tx, action_rx) = mpsc::unbounded_channel();
     let (action_stop, action_stopped) = tokio::sync::watch::channel(false);
     let action_lease = mutation_lease(&ctx.paths, config.id, action_stop.clone());
-    tokio::spawn(run_mutation_worker(
+    // Sends mail, so it may finish what it is doing when the Core stops.
+    tasks.spawn_finishing(run_mutation_worker(
         ctx.clone(),
         config.clone(),
         action_rx,
@@ -214,16 +223,16 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         action_tx,
         action_stop,
     };
-    tokio::spawn(run_actor(
+    tasks.spawn(run_actor(
         ctx.clone(),
         config.clone(),
         rx,
         pool_tx.clone(),
         hist_tx,
     ));
-    tokio::spawn(run_body_fetcher(ctx.clone(), config.clone(), body_rx));
-    tokio::spawn(run_backfill_pool(ctx.clone(), config.clone(), pool_rx));
-    tokio::spawn(run_history_backfill(ctx, config, hist_rx, pool_tx));
+    tasks.spawn(run_body_fetcher(ctx.clone(), config.clone(), body_rx));
+    tasks.spawn(run_backfill_pool(ctx.clone(), config.clone(), pool_rx));
+    tasks.spawn(run_history_backfill(ctx, config, hist_rx, pool_tx));
     handle
 }
 
@@ -398,6 +407,8 @@ mod mutation_worker_tests {
             bus: EventBus::new(),
             paths: Arc::new(paths),
             tokens: TokenProvider::new(),
+            send_fence: None,
+            last_checked: None,
         };
         let (canonical_msg, other_msg) = db
             .write(|conn| {
@@ -490,6 +501,8 @@ mod mutation_worker_tests {
             bus: EventBus::new(),
             paths: Arc::new(paths),
             tokens: TokenProvider::new(),
+            send_fence: None,
+            last_checked: None,
         };
         let id = db.write(|conn| {
             crate::db::testutil::seed_account(conn);
@@ -1182,7 +1195,11 @@ async fn remote_location_is_current(
 async fn imap_credentials(ctx: &SyncCtx, config: &AccountConfig) -> Result<ImapCredentials> {
     match config.auth_kind {
         AuthKind::Password => {
-            let password = credentials::load_async(config.id, Slot::Password).await?;
+            let password = ctx
+                .tokens
+                .credentials()
+                .load_async(config.id, Slot::Password)
+                .await?;
             Ok(ImapCredentials::Password {
                 user: config.username.clone(),
                 password,
@@ -2013,9 +2030,20 @@ async fn sync_folder(
             } else {
                 None
             };
-            let (thread_ids, fresh, count) =
-                fetch_and_store_headers(ctx, config, session, &fresh_folder, &uids, notify_min_uid)
-                    .await?;
+            let missed_since = match &ctx.last_checked {
+                Some(checks) if is_inbox => checks.get(&account_id).copied(),
+                _ => None,
+            };
+            let (thread_ids, fresh, count) = fetch_and_store_headers(
+                ctx,
+                config,
+                session,
+                &fresh_folder,
+                &uids,
+                notify_min_uid,
+                missed_since,
+            )
+            .await?;
             if count > 0 {
                 tracing::info!(
                     account_id,
@@ -2066,6 +2094,11 @@ async fn sync_folder(
         if !fresh_folder.backfill_done {
             let _ = hist_tx.send(());
         }
+    }
+    if is_inbox && !forward_remaining && ctx.last_checked.is_some() {
+        ctx.db
+            .write(move |conn| crate::announce::note_checked(conn, account_id, now_ms()))
+            .await?;
     }
     Ok(forward_remaining)
 }
@@ -2660,7 +2693,7 @@ async fn initial_backfill(
     // of after the whole window has downloaded.
     for chunk in missing.chunks(HEADER_CHUNK).rev() {
         let (thread_ids, _, count) =
-            fetch_and_store_headers(ctx, config, session, folder, chunk, None).await?;
+            fetch_and_store_headers(ctx, config, session, folder, chunk, None, None).await?;
         done += count as u64;
         if !thread_ids.is_empty() {
             // Let the UI fill in live while the backfill runs.
@@ -2800,7 +2833,7 @@ async fn fetch_headers_tolerant(
             unreadable: Vec::new(),
         },
         Err(error) => {
-            let Some(rejected) = imap::unparseable_response(&error) else {
+            let Some(rejected) = blamed(&error) else {
                 return Err(error);
             };
             reopen_folder(ctx, config, session, folder).await?;
@@ -2858,6 +2891,24 @@ impl HeaderSource for SessionHeaders<'_> {
     }
 }
 
+/// `Some` when smaller fetches may get past `error`: a response the parser
+/// rejects (with its UID when known), or a server that goes silent. Asking for
+/// the same messages again would end the same way every time.
+fn blamed(error: &CoreError) -> Option<Option<u32>> {
+    imap::unparseable_response(error).or_else(|| imap::headers_stalled(error).then_some(None))
+}
+
+/// Every silence costs half a minute, and a server that is silent about
+/// everything has no bad message to find.
+const MAX_STALLS: usize = 20;
+
+fn may_go_on(error: &CoreError, stalls: &mut usize) -> bool {
+    if imap::headers_stalled(error) {
+        *stalls += 1;
+    }
+    *stalls <= MAX_STALLS
+}
+
 /// Fetch headers for `uids` after a FETCH over them was rejected, naming
 /// `rejected` when the error could. Each further rejection costs a reconnect
 /// and either sets the named message aside or halves the set, so this ends
@@ -2869,6 +2920,7 @@ async fn isolate_unparseable(
 ) -> Result<HeaderFetch> {
     let mut out = HeaderFetch::default();
     let mut pending: Vec<PendingUids> = isolate_rejected(uids, rejected).into();
+    let mut stalls = 0;
     while let Some(PendingUids { uids, named }) = pending.pop() {
         if uids.is_empty() {
             continue;
@@ -2881,7 +2933,7 @@ async fn isolate_unparseable(
                 }
                 Err(error) => error,
             };
-            let Some(rejected) = imap::unparseable_response(&error) else {
+            let Some(rejected) = blamed(&error).filter(|_| may_go_on(&error, &mut stalls)) else {
                 return Err(error);
             };
             source.reopen().await?;
@@ -2897,7 +2949,7 @@ async fn isolate_unparseable(
         };
         match source.fetch(&uids, false).await {
             Ok(headers) => out.headers.extend(headers),
-            Err(error) if imap::unparseable_response(&error).is_some() => {
+            Err(error) if blamed(&error).is_some() && may_go_on(&error, &mut stalls) => {
                 source.reopen().await?;
                 out.unreadable.push(only);
             }
@@ -3052,6 +3104,57 @@ mod isolate_tests {
         assert!(error.to_string().contains("connection reset"), "{error}");
     }
 
+    /// Goes silent when asked for `slow` or for more than `most` messages.
+    struct Silent {
+        slow: Option<u32>,
+        most: usize,
+        asked: usize,
+    }
+
+    impl HeaderSource for Silent {
+        async fn fetch(&mut self, uids: &[u32], _: bool) -> Result<Vec<FetchedHeader>> {
+            self.asked += 1;
+            if uids.len() > self.most || self.slow.is_some_and(|uid| uids.contains(&uid)) {
+                return Err(CoreError::Imap(
+                    "UID FETCH headers timed out after 30s".into(),
+                ));
+            }
+            FakeServer::new(&[], &[], false).fetch(uids, true).await
+        }
+
+        async fn reopen(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_the_server_goes_silent_on_does_not_hold_up_the_others() {
+        let mut server = Silent {
+            slow: Some(123),
+            most: 500,
+            asked: 0,
+        };
+        let fetch = isolate_unparseable(&mut server, (1..=500).collect(), None)
+            .await
+            .unwrap();
+        assert_eq!(fetch.headers.len(), 499);
+        assert_eq!(fetch.unreadable, vec![123]);
+    }
+
+    #[tokio::test]
+    async fn a_server_silent_about_everything_is_given_up_soon() {
+        let mut server = Silent {
+            slow: None,
+            most: 0,
+            asked: 0,
+        };
+        let error = isolate_unparseable(&mut server, (1..=500).collect(), None)
+            .await
+            .unwrap_err();
+        assert!(imap::headers_stalled(&error));
+        assert_eq!(server.asked, MAX_STALLS + 1);
+    }
+
     #[test]
     fn retry_delays_back_off_to_an_hour() {
         assert_eq!(content_retry_delay_ms(0), 60_000);
@@ -3135,6 +3238,7 @@ async fn fetch_and_store_headers(
     folder: &Folder,
     uids: &[u32],
     notify_min_uid: Option<u32>,
+    missed_since: Option<i64>,
 ) -> Result<(Vec<i64>, Vec<i64>, usize)> {
     let fetched = fetch_headers_tolerant(ctx, config, session, folder, uids).await?;
     ledger_unreadable_headers(ctx, folder, fetched.unreadable).await?;
@@ -3143,7 +3247,8 @@ async fn fetch_and_store_headers(
     if headers.is_empty() {
         return Ok((Vec::new(), Vec::new(), 0));
     }
-    let (thread_ids, fresh) = store_headers(ctx, config, folder, headers, notify_min_uid).await?;
+    let (thread_ids, fresh) =
+        store_new_headers(ctx, config, folder, headers, notify_min_uid, missed_since).await?;
     Ok((thread_ids, fresh, count))
 }
 
@@ -3193,7 +3298,7 @@ async fn extend_history(
     let lo = hi.saturating_sub(HISTORY_CHUNK - 1).max(floor as u32);
     let uids: Vec<_> = (lo..=hi).collect();
     let (thread_ids, _, _) =
-        fetch_and_store_headers(ctx, config, session, folder, &uids, None).await?;
+        fetch_and_store_headers(ctx, config, session, folder, &uids, None, None).await?;
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
     }
@@ -3246,7 +3351,7 @@ mod uid_range_tests {
 /// A message older than this never triggers the new-mail chime/notification,
 /// even if it lands unread - catches UIDVALIDITY resets and server-side moves
 /// replaying old mail as new-to-the-folder UIDs.
-const CHIME_RECENT_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const CHIME_RECENT_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Base candidacy for surfacing a freshly arrived message: unread, incoming,
 /// newer than the notify watermark, and genuinely recent (so replayed old UIDs
@@ -3621,6 +3726,20 @@ pub(crate) async fn store_headers(
     headers: Vec<FetchedHeader>,
     notify_min_uid: Option<u32>,
 ) -> Result<(Vec<i64>, Vec<i64>)> {
+    store_new_headers(ctx, config, folder, headers, notify_min_uid, None).await
+}
+
+/// [`store_headers`], which also announces unread mail from before
+/// `notify_min_uid` when it came after `missed_since`. Such mail makes no sound
+/// and is not among the fresh ones.
+async fn store_new_headers(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    headers: Vec<FetchedHeader>,
+    notify_min_uid: Option<u32>,
+    missed_since: Option<i64>,
+) -> Result<(Vec<i64>, Vec<i64>)> {
     if headers.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -3766,14 +3885,19 @@ pub(crate) async fn store_headers(
                 // watermark) is a candidate for both the chime and a desktop
                 // notification.
                 let arrival_ms = fh.internal_date_ms.unwrap_or(date_ms);
-                if arrival_eligible(
+                let live = arrival_eligible(
                     notify_min_uid,
                     fh.uid,
                     nm.is_read,
                     nm.is_outgoing,
                     arrival_ms,
                     now_ms(),
-                ) {
+                );
+                let missed = !live
+                    && !nm.is_read
+                    && !nm.is_outgoing
+                    && crate::announce::was_missed(missed_since, arrival_ms, now_ms());
+                if live || missed {
                     // Enqueue a durable outbox row (once per thread this batch).
                     // The native dispatcher consumes it after commit and applies
                     // the user's notification scope against the thread's resolved
@@ -3783,6 +3907,9 @@ pub(crate) async fn store_headers(
                     if !enqueued_threads.contains(&thread_id) {
                         enqueued_threads.push(thread_id);
                         repo::notifications::enqueue(&tx, msg_id)?;
+                        if missed {
+                            repo::notifications::mark_missed(&tx, msg_id)?;
+                        }
                     }
                     let personal = chime_worthy(nm.is_automated, &from_email);
                     // ChatGPT may have asked to be told. Not worth losing the
@@ -3798,7 +3925,7 @@ pub(crate) async fn store_headers(
                         tracing::warn!("mcp events: queueing a wake failed: {e}");
                     }
                     // The audible chime stays human-only regardless of scope.
-                    if personal && !fresh_ids.contains(&thread_id) {
+                    if live && personal && !fresh_ids.contains(&thread_id) {
                         tracing::info!(account_id, thread_id, "receive: chime-worthy new mail",);
                         fresh_ids.push(thread_id);
                     }
@@ -4318,6 +4445,8 @@ mod content_batch_tests {
                 bus: EventBus::new(),
                 paths: Arc::new(paths),
                 tokens: TokenProvider::new(),
+                send_fence: None,
+                last_checked: None,
             },
         )
     }
@@ -5098,19 +5227,20 @@ async fn drain_missing_bodies(ctx: &SyncCtx, config: &AccountConfig) -> Result<(
         let workers = cap.min(chunks.len());
         let queue = Arc::new(tokio::sync::Mutex::new(chunks));
         let persisted = Arc::new(AtomicU64::new(0));
-        let mut handles = Vec::with_capacity(workers);
+        // Dropped with this function, the set takes its workers along.
+        let mut handles = tokio::task::JoinSet::new();
         for _ in 0..workers {
-            handles.push(tokio::spawn(body_worker(
+            handles.spawn(body_worker(
                 ctx.clone(),
                 config.clone(),
                 queue.clone(),
                 skip.clone(),
                 persisted.clone(),
-            )));
+            ));
         }
         let mut worker_error = None;
-        for handle in handles {
-            match handle.await {
+        while let Some(result) = handles.join_next().await {
+            match result {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     if worker_error.is_none() {
@@ -6330,7 +6460,7 @@ async fn persist_body(
         .into_parts();
     let mut file = tokio::fs::File::from_std(file);
     use tokio::io::AsyncWriteExt;
-    file.write_all(raw).await?;
+    file.write_all(&ctx.db.files().seal(raw)?).await?;
     file.flush().await?;
     drop(file);
     let path_str = staged.to_string_lossy().into_owned();

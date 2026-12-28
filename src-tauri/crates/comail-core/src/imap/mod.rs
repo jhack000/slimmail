@@ -252,7 +252,10 @@ impl async_imap::Authenticator for XOAuth2Authenticator {
 const CLIENT_ID: [(&str, Option<&str>); 3] = [
     ("name", Some("Slim Email")),
     ("version", Some(env!("CARGO_PKG_VERSION"))),
-    ("support-url", Some("https://github.com/NextOSP/comail")),
+    (
+        "support-url",
+        Some("https://github.com/DeanOpen/slim-email"),
+    ),
 ];
 
 pub async fn connect(host: &str, port: u16, creds: ImapCredentials) -> Result<Session> {
@@ -510,18 +513,20 @@ fn flags_of(fetch: &async_imap::types::Fetch) -> FetchedFlags {
 
 const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED)]";
 
+const HEADERS: &str = "UID FETCH headers";
+
+/// Whether the server went silent in the middle of a header fetch.
+pub fn headers_stalled(error: &CoreError) -> bool {
+    matches!(error, CoreError::Imap(text) if text.starts_with(HEADERS) && text.contains(" timed out after "))
+}
+
 /// Fetch envelope headers + flags for a UID set (e.g. "100:200" or "5,7,9").
 pub async fn fetch_headers(
     session: &mut Session,
     uid_set: &str,
     behavior: &dyn crate::provider::MailboxBehavior,
 ) -> Result<Vec<FetchedHeader>> {
-    with_deadline(
-        "UID FETCH headers",
-        METADATA_TIMEOUT,
-        fetch_headers_inner(session, uid_set, behavior, true),
-    )
-    .await
+    fetch_headers_inner(session, uid_set, behavior, true).await
 }
 
 /// [`fetch_headers`] without BODYSTRUCTURE, for a message whose structure the
@@ -532,12 +537,7 @@ pub async fn fetch_headers_without_structure(
     uid_set: &str,
     behavior: &dyn crate::provider::MailboxBehavior,
 ) -> Result<Vec<FetchedHeader>> {
-    with_deadline(
-        "UID FETCH headers",
-        METADATA_TIMEOUT,
-        fetch_headers_inner(session, uid_set, behavior, false),
-    )
-    .await
+    fetch_headers_inner(session, uid_set, behavior, false).await
 }
 
 /// The header FETCH items, separated by exactly one space. Outlook answers a
@@ -567,12 +567,17 @@ async fn fetch_headers_inner(
     let query = header_fetch_query(behavior.identity_fetch_items(), with_structure);
     let mut out = Vec::new();
     {
-        let mut stream = session
-            .uid_fetch(uid_set, &query)
-            .await
-            .map_err(imap_error)?;
-        while let Some(item) = stream.next().await {
-            let fetch = item.map_err(imap_error)?;
+        // The limit is for silence, not for the whole answer: Outlook can take
+        // minutes over hundreds of messages while it keeps sending them.
+        let mut stream = with_deadline(HEADERS, METADATA_TIMEOUT, async {
+            session.uid_fetch(uid_set, &query).await.map_err(imap_error)
+        })
+        .await?;
+        while let Some(fetch) = with_deadline(HEADERS, METADATA_TIMEOUT, async {
+            stream.next().await.transpose().map_err(imap_error)
+        })
+        .await?
+        {
             let Some(uid) = fetch.uid else { continue };
             let mime_plan = fetch.bodystructure().map(mime::plan_bodystructure);
             out.push(FetchedHeader {
@@ -1764,7 +1769,7 @@ mod tests {
     async fn client_id_is_sent_and_real_server_replies_keep_the_session() {
         let sent = format!(
             "ID (\"name\" \"Slim Email\" \"version\" \"{}\" \"support-url\" \
-             \"https://github.com/NextOSP/comail\")",
+             \"https://github.com/DeanOpen/slim-email\")",
             env!("CARGO_PKG_VERSION")
         );
         // ID replies from the live servers on 2026-12-01; client IPs and

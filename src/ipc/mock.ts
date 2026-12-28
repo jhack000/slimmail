@@ -16,6 +16,7 @@ import {
 } from "./mockThunderbird";
 import { exportMockSettings, importMockSettings, inspectMockSettings } from "./mockTransfer";
 import { emitMockEvent } from "./mockEvents";
+import { forgetMockSend, mockComputerIsEmpty, mockLeft, mockOpenTracking, mockSendFrom, mockServer, setMockScheduleExample } from "./mockServer";
 import { createMockAssistant } from "./mockAssistant";
 import { mockAvatar, mockBanner, mockDocHtml, mockImage, mockSheet, mockText } from "./mockMedia";
 import { seedCorpus } from "./mockCorpus";
@@ -51,6 +52,7 @@ import type {
   FolderInfo,
   Label,
   MessageDetail,
+  Opens,
   RuleCondition,
   RuleTrace,
   PerformActionArgs,
@@ -69,6 +71,7 @@ import type {
   SyncStatus,
   ThreadDetail,
   ThreadPage,
+  SendState,
   ThreadSummary,
   UnsubscribeRecord,
   VerificationCode,
@@ -115,6 +118,7 @@ interface MockMessage {
   listUnsubscribe: string | null;
   listUnsubscribePost: string | null;
   via: string | null;
+  opens?: Opens;
 }
 
 interface MockThread {
@@ -159,11 +163,21 @@ const accounts: Account[] = [
     authKind: "oauth2",
     syncState: "idle",
   },
+  // Offers Teams meetings.
+  {
+    id: 3,
+    email: "bd@harborlabs.com",
+    displayName: "B.D. Chen",
+    provider: "microsoft",
+    authKind: "oauth2",
+    syncState: "idle",
+  },
 ];
 
 const SELF: Record<number, Address> = {
   1: { name: "B.D. Chen", email: "bd@northbeam.com" },
   2: { name: "B.D. Chen", email: "bd.chen.dev@gmail.com" },
+  3: { name: "B.D. Chen", email: "bd@harborlabs.com" },
 };
 
 // People
@@ -1993,6 +2007,7 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   hideTabsWithBundles: false,
   hideEmptyTabs: [],
   undoSendSeconds: 10,
+  openTracking: false,
   loadRemoteImages: false,
   aiBaseUrl: "https://openrouter.ai/api/v1",
   aiCertificates: {},
@@ -2007,6 +2022,7 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   aiTierVoice: "cheap",
   googleClientId: "",
   googleClientSecret: "",
+  zoomClientId: "mock-zoom-app",
   msClientId: "",
   msClientSecret: "",
   embeddingBackend: "local",
@@ -2052,6 +2068,7 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   mcpEnabled: false,
   mcpPort: 47823,
   mcpAllowDrafts: true,
+  mcpAllowFiles: false,
   mcpAllowSend: false,
   mcpAllowActions: false,
   mcpAllowPermanentDelete: false,
@@ -2332,6 +2349,24 @@ const calendarEvents: CalendarEvent[] = (
   ...e,
 }));
 
+// Zoom starts connected, so mock mode shows both meeting services.
+let zoomConnected = true;
+const mockZoomStatus = () => ({
+  // Like the app itself, which has no official Zoom app yet.
+  builtIn: false,
+  configured: !!settings.zoomClientId.trim(),
+  connected: zoomConnected && !!settings.zoomClientId.trim(),
+  redirectUri: "http://127.0.0.1:47823/",
+});
+const hostedMeeting = (asked: string | null | undefined) =>
+  asked === "teams" || asked === "zoom" ? asked : null;
+const mockMeetingLink = (asked: string | null | undefined) =>
+  asked === "teams"
+    ? `https://teams.microsoft.com/meet/mock${Date.now()}?p=demo`
+    : asked === "zoom"
+      ? `https://example.zoom.us/j/${Date.now()}`
+      : null;
+
 // Connected CalDAV calendars: two seeded so the calendar views show colors
 // and the sidebar's calendar list in dev; connect_calendar adds more.
 const mockCalendars: Calendar[] = [
@@ -2465,9 +2500,20 @@ function summarize(t: MockThread): ThreadSummary {
     snoozedUntil: t.snoozedUntil,
     followUpAt: t.followUpAt ?? null,
     followUpDue: followUpDue(t),
+    sendFrom: t.messages.filter((m) => m.isDraft).map(sendFromOf).find((from) => from != null) ?? null,
+    sendState: t.messages.filter((m) => m.isDraft).map(sendStateOf).find((state) => state != null) ?? null,
     labels: [...t.labels],
   };
 }
+
+const sendStateOf = (m: MockMessage): SendState | null => {
+  if (!pendingSends.has(m.id)) return null;
+  const left = mockLeft(m.id);
+  return left === "notSent" ? "not_sent" : left === "unsure" ? "may_still_send" : left ? "unconfirmed" : "queued";
+};
+
+const sendFromOf = (m: MockMessage) =>
+  pendingSends.has(m.id) && (mockLeft(m.id) ?? "server") === "server" ? mockSendFrom(m.id) : null;
 
 /** A follow-up reminder came due with no reply since it was set. */
 function followUpDue(t: MockThread): boolean {
@@ -2490,13 +2536,17 @@ function toDetail(m: MockMessage): MessageDetail {
     isRead: m.isRead,
     isStarred: m.isStarred,
     isDraft: m.isDraft,
-    sendState: pendingSends.has(m.id) ? "queued" : null,
+    sendState: sendStateOf(m),
+    sendError: null,
+    sendAt: pendingSends.get(m.id)?.dispatchAt ?? null,
+    sendFrom: sendFromOf(m),
     isOutgoing: m.isOutgoing,
     snippet: snippetOf(m.textBody),
     bodyState: "cached",
     textBody: m.textBody,
     htmlBody: m.htmlBody,
     automationNote: m.automationNote,
+    opens: m.opens ?? null,
     attachments: m.attachments,
     listUnsubscribe: m.listUnsubscribe,
     listUnsubscribePost: m.listUnsubscribePost,
@@ -2818,6 +2868,19 @@ interface PendingSend {
 }
 const pendingSends = new Map<number, PendingSend>();
 
+setMockScheduleExample((subject) => {
+  const body = "Hi Ana,\n\nHere it is. Tell me if I missed anything.";
+  const { draftId } = saveDraft({
+    draftId: null, mode: "new", accountId: accounts[0].id,
+    to: [{ name: "Ana Moreau", email: "ana@example.org" }], cc: [], bcc: [],
+    subject, bodyHtml: `<p>${body.replace(/\n\n/g, "</p><p>")}</p>`, bodyText: body,
+    inReplyToMessageId: null, attachments: [],
+  });
+  const dispatchAt = Date.now() + 26 * 3_600_000;
+  pendingSends.set(draftId, { actionId: id(), draftId, dispatchAt, timer: setTimeout(() => {}, 0) });
+  return draftId;
+});
+
 interface DraftLoc {
   threadId: number;
   messageId: number;
@@ -2909,6 +2972,7 @@ function saveDraft(args: SaveDraftArgs): { draftId: number } {
   }));
   draftArgsById.set(msg.id, {
     ...args,
+    trackOpens: args.trackOpens === undefined ? saved?.trackOpens : args.trackOpens,
     draftId: msg.id,
     mode: saved?.mode ?? args.mode,
     inReplyToMessageId: parentId,
@@ -2958,6 +3022,8 @@ function dispatchSend(draftId: number) {
   const t = threads.find((x) => x.id === loc.threadId);
   const m = t?.messages.find((x) => x.id === loc.messageId);
   if (!t || !m) return;
+  const tracked = draftArgsById.get(draftId)?.trackOpens ?? settings.openTracking;
+  if (tracked && m.htmlBody && mockOpenTracking().available) m.opens = { first: null, last: null, count: 0 };
   m.isDraft = false;
   m.date = Date.now();
   if (t.folder === "drafts") t.folder = "sent";
@@ -3655,7 +3721,7 @@ export async function mockInvoke(
   const a = (args ?? {}) as Record<string, unknown>;
   switch (cmd) {
     case "list_accounts":
-      return delay(accounts.map((x) => ({ ...x })));
+      return delay(mockComputerIsEmpty() ? [] : accounts.map((x) => ({ ...x })));
 
     case "test_connection": {
       const t = (a.args ?? {}) as AddPasswordAccountArgs;
@@ -3700,6 +3766,13 @@ export async function mockInvoke(
       acc.syncState = "idle";
       emitMockEvent("account:state", { accountId: acc.id, syncState: acc.syncState });
       return delay({ ...acc });
+    }
+
+    case "set_account_password": {
+      const acc = accounts.find((x) => x.id === a.accountId);
+      if (!acc) throw new Error("account not found");
+      acc.syncState = "idle";
+      return delay({ ...acc }, 400);
     }
 
     case "set_account_display_name": {
@@ -3942,9 +4015,13 @@ export async function mockInvoke(
       const draftId = a.draftId as number;
       const draft = getDraft(draftId);
       const pending = pendingSends.get(draftId);
+      if (mockLeft(draftId) === "server" || mockLeft(draftId) === "unsure") {
+        throw new Error(JSON.stringify({ code: "draft_delivery_review", message: "The server sends this message" }));
+      }
       if (pending) {
         clearTimeout(pending.timer);
         pendingSends.delete(draftId);
+        forgetMockSend(draftId);
       }
       return delay(draft);
     }
@@ -3957,7 +4034,9 @@ export async function mockInvoke(
       const q = a.args as QueueSendArgs;
       const existing = pendingSends.get(q.draftId);
       if (existing) {
-        return delay<QueueSendResult>({ actionId: existing.actionId, dispatchAt: existing.dispatchAt });
+        return delay<QueueSendResult>({
+          actionId: existing.actionId, dispatchAt: existing.dispatchAt, sendFrom: mockSendFrom(q.draftId),
+        });
       }
       getEditableDraft(q.draftId);
       if (q.followUpAt != null) {
@@ -3970,13 +4049,15 @@ export async function mockInvoke(
       const actionId = id();
       const timer = setTimeout(
         () => {
+          // After disconnecting, nothing goes out by itself from here.
+          if (mockLeft(q.draftId)) return;
           dispatchSend(q.draftId);
           pendingSends.delete(q.draftId);
         },
         Math.max(0, dispatchAt - Date.now()),
       );
       pendingSends.set(q.draftId, { actionId, draftId: q.draftId, dispatchAt, timer });
-      return delay<QueueSendResult>({ actionId, dispatchAt });
+      return delay<QueueSendResult>({ actionId, dispatchAt, sendFrom: mockSendFrom(q.draftId) });
     }
 
     case "list_contacts": {
@@ -4477,9 +4558,10 @@ export async function mockInvoke(
     case "list_events": {
       const startMs = (a.startMs as number) ?? 0;
       const endMs = (a.endMs as number) ?? Number.MAX_SAFE_INTEGER;
+      const off = new Set(mockCalendars.filter((c) => !c.enabled).map((c) => c.id));
       const hits = calendarEvents
         .filter(
-          (ev) => ev.startsAt < endMs &&
+          (ev) => !(ev.calendarId != null && off.has(ev.calendarId)) && ev.startsAt < endMs &&
             (ev.startsAt >= startMs || (ev.endsAt ?? ev.startsAt + 30 * 60_000) > startMs),
         )
         .sort((x, y) => x.startsAt - y.startsAt)
@@ -4511,7 +4593,8 @@ export async function mockInvoke(
           name: at.name ?? null,
           partstat: "NEEDS-ACTION",
         })),
-        joinUrl: args.joinUrl ?? null,
+        joinUrl: mockMeetingLink(args.onlineMeeting) ?? args.joinUrl ?? null,
+        meetingProvider: hostedMeeting(args.onlineMeeting),
         rsvpStatus: null,
         isLocal: true,
         calendarId: args.calendarId ?? null,
@@ -4563,7 +4646,12 @@ export async function mockInvoke(
       ev.summary = args.summary;
       ev.description = args.description ?? null;
       ev.location = args.location ?? null;
-      ev.joinUrl = args.joinUrl ?? null;
+      if (args.onlineMeeting) {
+        ev.meetingProvider = hostedMeeting(args.onlineMeeting);
+        ev.joinUrl = mockMeetingLink(args.onlineMeeting);
+      } else if (!ev.meetingProvider) {
+        ev.joinUrl = args.joinUrl ?? null;
+      }
       ev.startsAt = args.startsAt;
       ev.endsAt = args.endsAt;
       ev.allDay = args.allDay ?? false;
@@ -4583,7 +4671,7 @@ export async function mockInvoke(
       const idx = calendarEvents.findIndex((e) => e.id === eventId);
       if (idx === -1) throw new Error("event not found");
       calendarEvents.splice(idx, 1);
-      return delay(undefined, 120);
+      return delay(null, 120);
     }
 
     case "connect_calendar": {
@@ -4621,13 +4709,19 @@ export async function mockInvoke(
       return delay(undefined, 100);
     }
 
-    case "create_teams_meeting": {
-      const id = Math.random().toString(36).slice(2, 14);
-      return delay(
-        { joinUrl: `https://teams.microsoft.com/l/meetup-join/mock/${id}` },
-        400,
-      );
-    }
+    case "list_stuck_changes":
+      return delay([], 20);
+    case "open_tracking_status":
+      return delay(mockOpenTracking());
+
+    case "zoom_status":
+      return delay(mockZoomStatus(), 40);
+    case "connect_zoom":
+      zoomConnected = true;
+      return delay(mockZoomStatus(), 400);
+    case "disconnect_zoom":
+      zoomConnected = false;
+      return delay(mockZoomStatus(), 100);
 
     case "list_calendars": {
       const accountId = a.accountId as number | null | undefined;
@@ -5460,6 +5554,36 @@ export async function mockInvoke(
       return delay(profile, 900);
     }
 
+    case "server_status":
+    case "server_check":
+    case "server_connect":
+    case "server_connect_link":
+    case "server_set_up":
+    case "server_recovery_key":
+    case "server_recovery_key_save":
+    case "server_recovery_key_confirm":
+    case "server_opens_check":
+    case "server_pairing_code":
+    case "server_devices":
+    case "server_revoke_device":
+    case "server_move_preview":
+    case "server_move_start":
+    case "server_move_progress":
+    case "server_move_cancel":
+    case "server_move_give_up":
+    case "server_disconnect":
+    case "server_host_status":
+    case "server_host_start":
+    case "server_host_stop":
+      return mockServer(cmd, a, {
+        accounts: mockComputerIsEmpty() ? [] : accounts,
+        drafts: threads.flatMap((t) => t.messages).filter((m) => m.isDraft && !pendingSends.has(m.id)).length,
+        scheduled: [...pendingSends.values()].map((p) => ({
+          draftId: p.draftId, subject: getDraft(p.draftId).subject, sendAt: p.dispatchAt,
+        })),
+        snoozed: threads.filter((t) => t.snoozedUntil != null).length,
+      });
+
     default:
       throw new Error(`mockInvoke: unimplemented command "${cmd satisfies never}"`);
   }
@@ -5495,7 +5619,7 @@ function mockModelDownload(model: string) {
 // page 3, a sticky-note comment and a highlighted comment) and a 320x200
 // gradient PNG.
 const MOCK_PDF_B64 =
-  "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUiA1IDAgUiA3IDAgUiA5IDAgUiAxMSAwIFIgMTMgMCBSXSAvQ291bnQgNiA+PgplbmRvYmoKMyAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyA0IDAgUiAvQW5ub3RzIFsxNiAwIFIgMTcgMCBSIDE4IDAgUiAxOSAwIFJdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDE1IDAgUiA+PiA+PiA+PgplbmRvYmoKNCAwIG9iago8PCAvTGVuZ3RoIDc2OSA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoUTMgUm9hZG1hcCBSZXZpZXcpIFRqIEVUIEJUIC9GMSAxNCBUZiA3MiA2NjAgVGQgKFBhZ2UgMSBvZiA2IC0gQ29tYWlsIG1vY2sgUERGKSBUaiBFVCAwLjQ0IDAuMzAgMC43MSByZyA3MiA2MDAgNDY4IDYgcmUgZiBCVCAvRjEgMTIgVGYgNzIgNTYwIFRkICgtIExpbmUgaXRlbSAxIGZvciBzZWN0aW9uIDEpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA1MzIgVGQgKC0gTGluZSBpdGVtIDIgZm9yIHNlY3Rpb24gMSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUwNCBUZCAoLSBMaW5lIGl0ZW0gMyBmb3Igc2VjdGlvbiAxKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDc2IFRkICgtIExpbmUgaXRlbSA0IGZvciBzZWN0aW9uIDEpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0NDggVGQgKC0gTGluZSBpdGVtIDUgZm9yIHNlY3Rpb24gMSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQyMCBUZCAoLSBMaW5lIGl0ZW0gNiBmb3Igc2VjdGlvbiAxKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzkyIFRkICgtIExpbmUgaXRlbSA3IGZvciBzZWN0aW9uIDEpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzNjQgVGQgKC0gTGluZSBpdGVtIDggZm9yIHNlY3Rpb24gMSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMzNiBUZCAoLSBMaW5lIGl0ZW0gOSBmb3Igc2VjdGlvbiAxKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzA4IFRkICgtIExpbmUgaXRlbSAxMCBmb3Igc2VjdGlvbiAxKSBUaiBFVCBCVCAvRjEgMTAgVGYgMjkwIDQwIFRkICgxKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNiAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iago2IDAgb2JqCjw8IC9MZW5ndGggNzc0ID4+CnN0cmVhbQpCVCAvRjEgMzAgVGYgNzIgNzAwIFRkIChTeW5jIGVuZ2luZSBtaWxlc3RvbmVzKSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDIgb2YgNiAtIENvbWFpbCBtb2NrIFBERikgVGogRVQgMC40NCAwLjMwIDAuNzEgcmcgNzIgNjAwIDQ2OCA2IHJlIGYgQlQgL0YxIDEyIFRmIDcyIDU2MCBUZCAoLSBMaW5lIGl0ZW0gMSBmb3Igc2VjdGlvbiAyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTMyIFRkICgtIExpbmUgaXRlbSAyIGZvciBzZWN0aW9uIDIpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA1MDQgVGQgKC0gTGluZSBpdGVtIDMgZm9yIHNlY3Rpb24gMikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ3NiBUZCAoLSBMaW5lIGl0ZW0gNCBmb3Igc2VjdGlvbiAyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDQ4IFRkICgtIExpbmUgaXRlbSA1IGZvciBzZWN0aW9uIDIpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0MjAgVGQgKC0gTGluZSBpdGVtIDYgZm9yIHNlY3Rpb24gMikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM5MiBUZCAoLSBMaW5lIGl0ZW0gNyBmb3Igc2VjdGlvbiAyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzY0IFRkICgtIExpbmUgaXRlbSA4IGZvciBzZWN0aW9uIDIpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMzYgVGQgKC0gTGluZSBpdGVtIDkgZm9yIHNlY3Rpb24gMikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMwOCBUZCAoLSBMaW5lIGl0ZW0gMTAgZm9yIHNlY3Rpb24gMikgVGogRVQgQlQgL0YxIDEwIFRmIDI5MCA0MCBUZCAoMikgVGogRVQKZW5kc3RyZWFtCmVuZG9iago3IDAgb2JqCjw8IC9UeXBlIC9QYWdlIC9QYXJlbnQgMiAwIFIgL01lZGlhQm94IFswIDAgNjEyIDc5Ml0gL0NvbnRlbnRzIDggMCBSIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDE1IDAgUiA+PiA+PiA+PgplbmRvYmoKOCAwIG9iago8PCAvTGVuZ3RoIDc2NSA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoSGVhZGNvdW50IGFzaykgVGogRVQgQlQgL0YxIDE0IFRmIDcyIDY2MCBUZCAoUGFnZSAzIG9mIDYgLSBDb21haWwgbW9jayBQREYpIFRqIEVUIDAuNDQgMC4zMCAwLjcxIHJnIDcyIDYwMCA0NjggNiByZSBmIEJUIC9GMSAxMiBUZiA3MiA1NjAgVGQgKC0gTGluZSBpdGVtIDEgZm9yIHNlY3Rpb24gMykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUzMiBUZCAoLSBMaW5lIGl0ZW0gMiBmb3Igc2VjdGlvbiAzKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTA0IFRkICgtIExpbmUgaXRlbSAzIGZvciBzZWN0aW9uIDMpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0NzYgVGQgKC0gTGluZSBpdGVtIDQgZm9yIHNlY3Rpb24gMykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ0OCBUZCAoLSBMaW5lIGl0ZW0gNSBmb3Igc2VjdGlvbiAzKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDIwIFRkICgtIExpbmUgaXRlbSA2IGZvciBzZWN0aW9uIDMpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzOTIgVGQgKC0gTGluZSBpdGVtIDcgZm9yIHNlY3Rpb24gMykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM2NCBUZCAoLSBMaW5lIGl0ZW0gOCBmb3Igc2VjdGlvbiAzKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzM2IFRkICgtIExpbmUgaXRlbSA5IGZvciBzZWN0aW9uIDMpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMDggVGQgKC0gTGluZSBpdGVtIDEwIGZvciBzZWN0aW9uIDMpIFRqIEVUIEJUIC9GMSAxMCBUZiAyOTAgNDAgVGQgKDMpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKOSAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyAxMCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iagoxMCAwIG9iago8PCAvTGVuZ3RoIDc3MCA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoTGF0ZW5jeSBiZW5jaG1hcmtzKSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDQgb2YgNiAtIENvbWFpbCBtb2NrIFBERikgVGogRVQgMC40NCAwLjMwIDAuNzEgcmcgNzIgNjAwIDQ2OCA2IHJlIGYgQlQgL0YxIDEyIFRmIDcyIDU2MCBUZCAoLSBMaW5lIGl0ZW0gMSBmb3Igc2VjdGlvbiA0KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTMyIFRkICgtIExpbmUgaXRlbSAyIGZvciBzZWN0aW9uIDQpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA1MDQgVGQgKC0gTGluZSBpdGVtIDMgZm9yIHNlY3Rpb24gNCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ3NiBUZCAoLSBMaW5lIGl0ZW0gNCBmb3Igc2VjdGlvbiA0KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDQ4IFRkICgtIExpbmUgaXRlbSA1IGZvciBzZWN0aW9uIDQpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0MjAgVGQgKC0gTGluZSBpdGVtIDYgZm9yIHNlY3Rpb24gNCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM5MiBUZCAoLSBMaW5lIGl0ZW0gNyBmb3Igc2VjdGlvbiA0KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzY0IFRkICgtIExpbmUgaXRlbSA4IGZvciBzZWN0aW9uIDQpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMzYgVGQgKC0gTGluZSBpdGVtIDkgZm9yIHNlY3Rpb24gNCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMwOCBUZCAoLSBMaW5lIGl0ZW0gMTAgZm9yIHNlY3Rpb24gNCkgVGogRVQgQlQgL0YxIDEwIFRmIDI5MCA0MCBUZCAoNCkgVGogRVQKZW5kc3RyZWFtCmVuZG9iagoxMSAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyAxMiAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iagoxMiAwIG9iago8PCAvTGVuZ3RoIDc3MyA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoQmlsbGluZyAtIG1vdmVkIHRvIFE0KSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDUgb2YgNiAtIENvbWFpbCBtb2NrIFBERikgVGogRVQgMC40NCAwLjMwIDAuNzEgcmcgNzIgNjAwIDQ2OCA2IHJlIGYgQlQgL0YxIDEyIFRmIDcyIDU2MCBUZCAoLSBMaW5lIGl0ZW0gMSBmb3Igc2VjdGlvbiA1KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTMyIFRkICgtIExpbmUgaXRlbSAyIGZvciBzZWN0aW9uIDUpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA1MDQgVGQgKC0gTGluZSBpdGVtIDMgZm9yIHNlY3Rpb24gNSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ3NiBUZCAoLSBMaW5lIGl0ZW0gNCBmb3Igc2VjdGlvbiA1KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDQ4IFRkICgtIExpbmUgaXRlbSA1IGZvciBzZWN0aW9uIDUpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0MjAgVGQgKC0gTGluZSBpdGVtIDYgZm9yIHNlY3Rpb24gNSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM5MiBUZCAoLSBMaW5lIGl0ZW0gNyBmb3Igc2VjdGlvbiA1KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzY0IFRkICgtIExpbmUgaXRlbSA4IGZvciBzZWN0aW9uIDUpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMzYgVGQgKC0gTGluZSBpdGVtIDkgZm9yIHNlY3Rpb24gNSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMwOCBUZCAoLSBMaW5lIGl0ZW0gMTAgZm9yIHNlY3Rpb24gNSkgVGogRVQgQlQgL0YxIDEwIFRmIDI5MCA0MCBUZCAoNSkgVGogRVQKZW5kc3RyZWFtCmVuZG9iagoxMyAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyAxNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iagoxNCAwIG9iago8PCAvTGVuZ3RoIDc2MiA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoTmV4dCBzdGVwcykgVGogRVQgQlQgL0YxIDE0IFRmIDcyIDY2MCBUZCAoUGFnZSA2IG9mIDYgLSBDb21haWwgbW9jayBQREYpIFRqIEVUIDAuNDQgMC4zMCAwLjcxIHJnIDcyIDYwMCA0NjggNiByZSBmIEJUIC9GMSAxMiBUZiA3MiA1NjAgVGQgKC0gTGluZSBpdGVtIDEgZm9yIHNlY3Rpb24gNikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUzMiBUZCAoLSBMaW5lIGl0ZW0gMiBmb3Igc2VjdGlvbiA2KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTA0IFRkICgtIExpbmUgaXRlbSAzIGZvciBzZWN0aW9uIDYpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0NzYgVGQgKC0gTGluZSBpdGVtIDQgZm9yIHNlY3Rpb24gNikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ0OCBUZCAoLSBMaW5lIGl0ZW0gNSBmb3Igc2VjdGlvbiA2KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDIwIFRkICgtIExpbmUgaXRlbSA2IGZvciBzZWN0aW9uIDYpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzOTIgVGQgKC0gTGluZSBpdGVtIDcgZm9yIHNlY3Rpb24gNikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM2NCBUZCAoLSBMaW5lIGl0ZW0gOCBmb3Igc2VjdGlvbiA2KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzM2IFRkICgtIExpbmUgaXRlbSA5IGZvciBzZWN0aW9uIDYpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMDggVGQgKC0gTGluZSBpdGVtIDEwIGZvciBzZWN0aW9uIDYpIFRqIEVUIEJUIC9GMSAxMCBUZiAyOTAgNDAgVGQgKDYpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKMTUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagoxNiAwIG9iago8PCAvVHlwZSAvQW5ub3QgL1N1YnR5cGUgL0xpbmsgL1JlY3QgWzcwIDU1NSAyNTAgNTc0XSAvQm9yZGVyIFswIDAgMF0gL0EgPDwgL1MgL1VSSSAvVVJJIChodHRwczovL2V4YW1wbGUuY29tL3EzLXJvYWRtYXApID4+ID4+CmVuZG9iagoxNyAwIG9iago8PCAvVHlwZSAvQW5ub3QgL1N1YnR5cGUgL0xpbmsgL1JlY3QgWzcwIDUyNyAyNTAgNTQ2XSAvQm9yZGVyIFswIDAgMF0gL0Rlc3QgWzcgMCBSIC9GaXRdID4+CmVuZG9iagoxOCAwIG9iago8PCAvVHlwZSAvQW5ub3QgL1N1YnR5cGUgL1RleHQgL1JlY3QgWzUwMCA2OTIgNTIwIDcxMl0gL05hbWUgL0NvbW1lbnQgL09wZW4gZmFsc2UgL0MgWzEgMC44NSAwLjJdIC9UIChBbmEgTW9yZWF1KSAvTSAoRDoyMDI2MTEyOTEwMTUwMCkgL0NvbnRlbnRzIChDYW4gd2UgY29uZmlybSB0aGUgaGVhZGNvdW50IG51bWJlcnMgb24gc2xpZGUgMyBiZWZvcmUgVGh1cnNkYXk/KSA+PgplbmRvYmoKMTkgMCBvYmoKPDwgL1R5cGUgL0Fubm90IC9TdWJ0eXBlIC9IaWdobGlnaHQgL1JlY3QgWzcwIDQ5OSAyNTAgNTE4XSAvUXVhZFBvaW50cyBbNzAgNTE4IDI1MCA1MTggNzAgNDk5IDI1MCA0OTldIC9DIFsxIDAuODUgMC4yXSAvVCAoVG9tIE9rYWZvcikgL00gKEQ6MjAyNjExMjkxNDMwMDApIC9Db250ZW50cyAoVGhlc2UgbGF0ZW5jeSBudW1iZXJzIGFyZSBmcm9tIHRoZSBNYXJjaCBiZW5jaG1hcmsgLSBzdGlsbCBjdXJyZW50PykgPj4KZW5kb2JqCnhyZWYKMCAyMAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTQ3IDAwMDAwIG4gCjAwMDAwMDAzMTIgMDAwMDAgbiAKMDAwMDAwMTEzMiAwMDAwMCBuIAowMDAwMDAxMjU5IDAwMDAwIG4gCjAwMDAwMDIwODQgMDAwMDAgbiAKMDAwMDAwMjIxMSAwMDAwMCBuIAowMDAwMDAzMDI3IDAwMDAwIG4gCjAwMDAwMDMxNTUgMDAwMDAgbiAKMDAwMDAwMzk3NyAwMDAwMCBuIAowMDAwMDA0MTA2IDAwMDAwIG4gCjAwMDAwMDQ5MzEgMDAwMDAgbiAKMDAwMDAwNTA2MCAwMDAwMCBuIAowMDAwMDA1ODc0IDAwMDAwIG4gCjAwMDAwMDU5NDUgMDAwMDAgbiAKMDAwMDAwNjA4OSAwMDAwMCBuIAowMDAwMDA2MTk3IDAwMDAwIG4gCjAwMDAwMDY0MjkgMDAwMDAgbiAKdHJhaWxlcgo8PCAvU2l6ZSAyMCAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNjY4NQolJUVPRgo=";
+  "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUiA1IDAgUiA3IDAgUiA5IDAgUiAxMSAwIFIgMTMgMCBSXSAvQ291bnQgNiA+PgplbmRvYmoKMyAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyA0IDAgUiAvQW5ub3RzIFsxNiAwIFIgMTcgMCBSIDE4IDAgUiAxOSAwIFJdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDE1IDAgUiA+PiA+PiA+PgplbmRvYmoKNCAwIG9iago8PCAvTGVuZ3RoIDg1NiA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoUTMgUm9hZG1hcCBSZXZpZXcpIFRqIEVUIEJUIC9GMSAxNCBUZiA3MiA2NjAgVGQgKFBhZ2UgMSBvZiA2IC0gTm9ydGhiZWFtIHByb2R1Y3QgdGVhbSkgVGogRVQgMC40NCAwLjMwIDAuNzEgcmcgNzIgNjAwIDQ2OCA2IHJlIGYgQlQgL0YxIDEyIFRmIDcyIDU2MCBUZCAoLSBTaGlwIHRoZSBwZXItYWNjb3VudCByZWNvbm5lY3QgZ2F0ZSBpbiBPY3RvYmVyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTMyIFRkICgtIEN1dCBzZWFyY2ggbGF0ZW5jeSB0byB1bmRlciA1MCBtcykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUwNCBUZCAoLSBDb25maXJtIHR3byBiYWNrZW5kIGhpcmVzKSAgICAgICAgICAgICBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDc2IFRkICgtIE1vdmUgYmlsbGluZyB3b3JrIHRvIFE0KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDQ4IFRkICgtIEJldGEgZm9yIDIwMCB0ZWFtcyBpbiBOb3ZlbWJlcikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQyMCBUZCAoLSBPZmZsaW5lIGVkaXRzIGZvciBzaGFyZWQgZHJhZnRzKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzkyIFRkICgtIFNlY3VyaXR5IHJldmlldyB3aXRoIGFuIG91dHNpZGUgZmlybSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM2NCBUZCAoLSBSZXRpcmUgdGhlIG9sZCBpbXBvcnQgc2VydmljZSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMzNiBUZCAoLSBXZWVrbHkgbnVtYmVycyBpbiB0aGUgdGVhbSBjaGFubmVsKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzA4IFRkICgtIEZpbmFsIGdvIG9yIG5vLWdvIG9uIDE4IERlY2VtYmVyKSBUaiBFVCBCVCAvRjEgMTAgVGYgMjkwIDQwIFRkICgxKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjUgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNiAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iago2IDAgb2JqCjw8IC9MZW5ndGggODU3ID4+CnN0cmVhbQpCVCAvRjEgMzAgVGYgNzIgNzAwIFRkIChTeW5jIGVuZ2luZSBtaWxlc3RvbmVzKSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDIgb2YgNiAtIE5vcnRoYmVhbSBwcm9kdWN0IHRlYW0pIFRqIEVUIDAuNDQgMC4zMCAwLjcxIHJnIDcyIDYwMCA0NjggNiByZSBmIEJUIC9GMSAxMiBUZiA3MiA1NjAgVGQgKC0gT25lIHJlY29ubmVjdCBnYXRlIHBlciBhY2NvdW50KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTMyIFRkICgtIFJhbmRvbSB3YWl0IG9mIDAgdG8gMyBzZWNvbmRzIGJlZm9yZSBhIHJldHJ5KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTA0IFRkICgtIEF0IG1vc3QgdGhyZWUgY29ubmVjdGlvbnMgcGVyIHNlcnZlcikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ3NiBUZCAoLSBBcmNoaXZlIGJhY2tmaWxsIHJ1bnMgYWZ0ZXIgdGhlIGluYm94KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDQ4IFRkICgtIEFsZXJ0IHdoZW4gYSBmb2xkZXIgaXMgYW4gaG91ciBiZWhpbmQpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0MjAgVGQgKC0gUmVwbGF5IHF1ZXVlZCBhY3Rpb25zIGluIG9yZGVyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzkyIFRkICgtIFRlc3Qgb24gc2xvdyBhbmQgZHJvcHBlZCBuZXR3b3JrcykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM2NCBUZCAoLSBSb2xsIG91dCB0byAxMCBwZXJjZW50IGZpcnN0KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzM2IFRkICgtIFdhdGNoIGJhdHRlcnkgdXNlIG9uIGxhcHRvcHMpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMDggVGQgKC0gV3JpdGUgdXAgd2hhdCB3ZSBsZWFybmVkKSBUaiBFVCBCVCAvRjEgMTAgVGYgMjkwIDQwIFRkICgyKSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjcgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgOCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iago4IDAgb2JqCjw8IC9MZW5ndGggODE3ID4+CnN0cmVhbQpCVCAvRjEgMzAgVGYgNzIgNzAwIFRkIChIZWFkY291bnQgYXNrKSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDMgb2YgNiAtIE5vcnRoYmVhbSBwcm9kdWN0IHRlYW0pIFRqIEVUIDAuNDQgMC4zMCAwLjcxIHJnIDcyIDYwMCA0NjggNiByZSBmIEJUIC9GMSAxMiBUZiA3MiA1NjAgVGQgKC0gVHdvIHNlbmlvciBiYWNrZW5kIGVuZ2luZWVycykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUzMiBUZCAoLSBPbmUgY29udHJhY3RvciBmb3IgdGhlIGJpbGxpbmcgbW92ZSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUwNCBUZCAoLSBObyBjaGFuZ2UgdG8gdGhlIGRlc2lnbiB0ZWFtKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDc2IFRkICgtIEludGVydmlld3MgZmluaXNoIGluIE5vdmVtYmVyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDQ4IFRkICgtIE9mZmVycyBvdXQgYnkgMSBEZWNlbWJlcikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQyMCBUZCAoLSBCdWRnZXQgaGVsZCBhdCB0aGUgUTIgbGV2ZWwpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzOTIgVGQgKC0gT25ib2FyZGluZyBwbGFuIHJlYWR5IGJlZm9yZSBkYXkgb25lKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzY0IFRkICgtIE9uZSBvbi1jYWxsIHJvdGF0aW9uLCBub3QgdHdvKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzM2IFRkICgtIFJldmlldyB0aGUgcGxhbiBhZ2FpbiBpbiBKYW51YXJ5KSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzA4IFRkICgtIE9wZW4gcXVlc3Rpb246IHN1cHBvcnQgaG91cnMpIFRqIEVUIEJUIC9GMSAxMCBUZiAyOTAgNDAgVGQgKDMpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKOSAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9Db250ZW50cyAxMCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgMTUgMCBSID4+ID4+ID4+CmVuZG9iagoxMCAwIG9iago8PCAvTGVuZ3RoIDg0NCA+PgpzdHJlYW0KQlQgL0YxIDMwIFRmIDcyIDcwMCBUZCAoTGF0ZW5jeSBiZW5jaG1hcmtzKSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDQgb2YgNiAtIE5vcnRoYmVhbSBwcm9kdWN0IHRlYW0pIFRqIEVUIDAuNDQgMC4zMCAwLjcxIHJnIDcyIDYwMCA0NjggNiByZSBmIEJUIC9GMSAxMiBUZiA3MiA1NjAgVGQgKC0gSW5ib3ggb3BlbnMgaW4gMzggbXMgb24gYXZlcmFnZSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUzMiBUZCAoLSBTZWFyY2g6IDQ2IG1zIGZvciBvbmUgd29yZCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUwNCBUZCAoLSBTZWFyY2g6IDcxIG1zIGZvciBhIHF1ZXN0aW9uKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDc2IFRkICgtIFNsb3dlc3QgNSBwZXJjZW50IHN0YXkgd2l0aGluIDMgcGVyY2VudCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ0OCBUZCAoLSBGaXJzdCBzeW5jIG9mIDUwLDAwMCBlbWFpbHM6IDkgbWludXRlcykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQyMCBUZCAoLSBNZW1vcnkgc3RlYWR5IGFmdGVyIDI0IGhvdXJzKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzkyIFRkICgtIE1lYXN1cmVkIG9uIGEgZm91ci15ZWFyLW9sZCBsYXB0b3ApIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzNjQgVGQgKC0gTWFyY2ggbnVtYmVycyBmb3IgY29tcGFyaXNvbikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMzNiBUZCAoLSBOZXh0IHJ1biBpbiB0aGUgZmlyc3Qgd2VlayBvZiBOb3ZlbWJlcikgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMwOCBUZCAoLSBSYXcgZGF0YSBpbiB0aGUgYXR0YWNoZWQgbG9nKSBUaiBFVCBCVCAvRjEgMTAgVGYgMjkwIDQwIFRkICg0KSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjExIDAgb2JqCjw8IC9UeXBlIC9QYWdlIC9QYXJlbnQgMiAwIFIgL01lZGlhQm94IFswIDAgNjEyIDc5Ml0gL0NvbnRlbnRzIDEyIDAgUiAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSAxNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjEyIDAgb2JqCjw8IC9MZW5ndGggODMwID4+CnN0cmVhbQpCVCAvRjEgMzAgVGYgNzIgNzAwIFRkIChCaWxsaW5nIC0gbW92ZWQgdG8gUTQpIFRqIEVUIEJUIC9GMSAxNCBUZiA3MiA2NjAgVGQgKFBhZ2UgNSBvZiA2IC0gTm9ydGhiZWFtIHByb2R1Y3QgdGVhbSkgVGogRVQgMC40NCAwLjMwIDAuNzEgcmcgNzIgNjAwIDQ2OCA2IHJlIGYgQlQgL0YxIDEyIFRmIDcyIDU2MCBUZCAoLSBIaXJpbmcgdGFrZXMgbG9uZ2VyIHRoYW4gcGxhbm5lZCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUzMiBUZCAoLSBBIHByb3ZpZGVyIGNoYW5nZXMgaXRzIHNpZ24taW4pIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA1MDQgVGQgKC0gQmlsbGluZyBtb3ZlIHNsaXBzIGludG8gUTEpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0NzYgVGQgKC0gVG9vIG1hbnkgYWxlcnRzLCB0b28gZmV3IHBlb3BsZSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDQ0OCBUZCAoLSBTZWFyY2ggaW5kZXggZ3Jvd3MgZmFzdGVyIHRoYW4gZXhwZWN0ZWQpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0MjAgVGQgKC0gQSBzZWN1cml0eSBmaW5kaW5nIGNsb3NlIHRvIGxhdW5jaCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM5MiBUZCAoLSBIb2xpZGF5IHdlZWtzIGluIERlY2VtYmVyKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzY0IFRkICgtIE9uZSBwZXJzb24ga25vd3MgdGhlIGltcG9ydCBjb2RlKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgMzM2IFRkICgtIENvc3RzIG9mIHRoZSBuZXcgdGVzdCBtYWNoaW5lcykgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMwOCBUZCAoLSBFYWNoIHJpc2sgaGFzIGFuIG93bmVyKSBUaiBFVCBCVCAvRjEgMTAgVGYgMjkwIDQwIFRkICg1KSBUaiBFVAplbmRzdHJlYW0KZW5kb2JqCjEzIDAgb2JqCjw8IC9UeXBlIC9QYWdlIC9QYXJlbnQgMiAwIFIgL01lZGlhQm94IFswIDAgNjEyIDc5Ml0gL0NvbnRlbnRzIDE0IDAgUiAvUmVzb3VyY2VzIDw8IC9Gb250IDw8IC9GMSAxNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjE0IDAgb2JqCjw8IC9MZW5ndGggNzgxID4+CnN0cmVhbQpCVCAvRjEgMzAgVGYgNzIgNzAwIFRkIChOZXh0IHN0ZXBzKSBUaiBFVCBCVCAvRjEgMTQgVGYgNzIgNjYwIFRkIChQYWdlIDYgb2YgNiAtIE5vcnRoYmVhbSBwcm9kdWN0IHRlYW0pIFRqIEVUIDAuNDQgMC4zMCAwLjcxIHJnIDcyIDYwMCA0NjggNiByZSBmIEJUIC9GMSAxMiBUZiA3MiA1NjAgVGQgKC0gQ29tbWVudHMgZnJvbSBldmVyeW9uZSBieSA2IHBtKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNTMyIFRkICgtIExvY2sgdGhlIGRlY2sgdG9uaWdodCkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDUwNCBUZCAoLSBTaGFyZSBpdCB3aXRoIHRoZSBib2FyZCBvbiBNb25kYXkpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0NzYgVGQgKC0gQm9vayB0aGUgb2Zmc2l0ZSBpbiBTaW50cmEpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiA0NDggVGQgKC0gU2VuZCBvZmZlcnMgdG8gYm90aCBjYW5kaWRhdGVzKSBUaiBFVCBCVCAvRjEgMTIgVGYgNzIgNDIwIFRkICgtIFN0YXJ0IHRoZSByZWNvbm5lY3QgZ2F0ZSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDM5MiBUZCAoLSBNb3ZlIHRoZSBiaWxsaW5nIHRpY2tldHMpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzNjQgVGQgKC0gU2V0IHRoZSBkYXRlIGZvciB0aGUgYmV0YSkgVGogRVQgQlQgL0YxIDEyIFRmIDcyIDMzNiBUZCAoLSBUZWxsIHN1cHBvcnQgd2hhdCBpcyBjb21pbmcpIFRqIEVUIEJUIC9GMSAxMiBUZiA3MiAzMDggVGQgKC0gTWVldCBhZ2FpbiBpbiB0d28gd2Vla3MpIFRqIEVUIEJUIC9GMSAxMCBUZiAyOTAgNDAgVGQgKDYpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKMTUgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iagoxNiAwIG9iago8PCAvVHlwZSAvQW5ub3QgL1N1YnR5cGUgL0xpbmsgL1JlY3QgWzcwIDU1NSAyNTAgNTc0XSAvQm9yZGVyIFswIDAgMF0gL0EgPDwgL1MgL1VSSSAvVVJJIChodHRwczovL2V4YW1wbGUuY29tL3EzLXJvYWRtYXApID4+ID4+CmVuZG9iagoxNyAwIG9iago8PCAvVHlwZSAvQW5ub3QgL1N1YnR5cGUgL0xpbmsgL1JlY3QgWzcwIDUyNyAyNTAgNTQ2XSAvQm9yZGVyIFswIDAgMF0gL0Rlc3QgWzcgMCBSIC9GaXRdID4+CmVuZG9iagoxOCAwIG9iago8PCAvVHlwZSAvQW5ub3QgL1N1YnR5cGUgL1RleHQgL1JlY3QgWzUwMCA2OTIgNTIwIDcxMl0gL05hbWUgL0NvbW1lbnQgL09wZW4gZmFsc2UgL0MgWzEgMC44NSAwLjJdIC9UIChBbmEgTW9yZWF1KSAvTSAoRDoyMDI2MTEyOTEwMTUwMCkgL0NvbnRlbnRzIChDYW4gd2UgY29uZmlybSB0aGUgaGVhZGNvdW50IG51bWJlcnMgb24gc2xpZGUgMyBiZWZvcmUgVGh1cnNkYXk/KSA+PgplbmRvYmoKMTkgMCBvYmoKPDwgL1R5cGUgL0Fubm90IC9TdWJ0eXBlIC9IaWdobGlnaHQgL1JlY3QgWzcwIDQ5OSAyNTAgNTE4XSAvUXVhZFBvaW50cyBbNzAgNTE4IDI1MCA1MTggNzAgNDk5IDI1MCA0OTldIC9DIFsxIDAuODUgMC4yXSAvVCAoVG9tIE9rYWZvcikgL00gKEQ6MjAyNjExMjkxNDMwMDApIC9Db250ZW50cyAoVGhlc2UgbGF0ZW5jeSBudW1iZXJzIGFyZSBmcm9tIHRoZSBNYXJjaCBiZW5jaG1hcmsgLSBzdGlsbCBjdXJyZW50PykgPj4KZW5kb2JqCnhyZWYKMCAyMAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTQ3IDAwMDAwIG4gCjAwMDAwMDAzMTIgMDAwMDAgbiAKMDAwMDAwMTIxOSAwMDAwMCBuIAowMDAwMDAxMzQ2IDAwMDAwIG4gCjAwMDAwMDIyNTQgMDAwMDAgbiAKMDAwMDAwMjM4MSAwMDAwMCBuIAowMDAwMDAzMjQ5IDAwMDAwIG4gCjAwMDAwMDMzNzcgMDAwMDAgbiAKMDAwMDAwNDI3MyAwMDAwMCBuIAowMDAwMDA0NDAyIDAwMDAwIG4gCjAwMDAwMDUyODQgMDAwMDAgbiAKMDAwMDAwNTQxMyAwMDAwMCBuIAowMDAwMDA2MjQ2IDAwMDAwIG4gCjAwMDAwMDYzMTcgMDAwMDAgbiAKMDAwMDAwNjQ2MSAwMDAwMCBuIAowMDAwMDA2NTY5IDAwMDAwIG4gCjAwMDAwMDY4MDEgMDAwMDAgbiAKdHJhaWxlcgo8PCAvU2l6ZSAyMCAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNzA1NwolJUVPRgo=";
 const MOCK_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAWZq/8AAACgElEQVR4nO3VQQ2AAAADsUHQhgiEoo8nGi5pXzOw3PHc77Ztx2YYRmucA7Ku/9FAjQJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJDmAJD2AeZcwR5nq+niwAAAABJRU5ErkJggg==";
 

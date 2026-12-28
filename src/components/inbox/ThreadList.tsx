@@ -16,6 +16,7 @@ import { overlayExit } from "../../lib/exitAnimation";
 import { buildListItems, bundledThreadIds, type Bundle, type ListItem, type SectionHeader } from "../../lib/listItems";
 import { useReadingPane } from "../../lib/layout";
 import { useRowSweep } from "../../lib/useRowSweep";
+import { wasPressed } from "../../keyboard/hoverTarget";
 import { prefetchThread } from "../../queries/hooks";
 import { activeMailView, useUi } from "../../stores/ui";
 import { Button } from "../ui/Button";
@@ -315,7 +316,7 @@ export function ThreadList({
   // Keep the keyboard cursor on screen. Only scrolls when the selected row is
   // actually out of view, so hovering a visible row never triggers a scroll.
   useEffect(() => {
-    if (selectedThreadId == null) return;
+    if (selectedThreadId == null || wasPressed(selectedThreadId)) return;
     const el = scrollRef.current;
     if (!el) return;
     const idx = itemsRef.current.findIndex(
@@ -491,6 +492,8 @@ function BulkBar({ count, onClear }: { count: number; onClear: () => void }) {
         className="co-pop-in pointer-events-auto flex items-center gap-1 rounded-card border border-hairline bg-bg1 px-2 py-1.5 shadow-elev-2"
       >
         <span className="px-2 text-sm font-semibold text-ink">{t("common:selectedCount", { count })}</span>
+        {/* A reply answers one email. */}
+        {count === 1 && <BulkButton label={t("common:focus.reply")} kbd={hint("reply")} onClick={run((c) => c.compose("reply"))} />}
         <BulkButton label={t("common:action.done")} kbd={hint("mark-done")} onClick={run((c) => c.act("archive"))} />
         <BulkButton label={t("common:action.snooze")} kbd={hint("snooze")} onClick={run((c) => c.openSnooze())} />
         <BulkButton label={t("common:action.star")} kbd={hint("star")} onClick={run((c) => c.toggleStar())} />

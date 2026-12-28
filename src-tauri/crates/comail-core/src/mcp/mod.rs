@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::Core;
-use crate::accounts::credentials::{self, Slot};
+use crate::accounts::credentials::Slot;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::now_ms;
@@ -113,11 +113,24 @@ fn new_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+impl McpManager {
+    /// Stop listening, for good.
+    pub(crate) async fn stop(&self) {
+        if let Some(running) = self.running.lock().await.take() {
+            let _ = running.shutdown.send(());
+        }
+        self.sessions.lock().unwrap().clear();
+    }
+}
+
 impl Core {
     /// Start, stop or restart the server, and the tunnel that leads to it, to
     /// match the saved settings. Called at startup and after every settings
     /// save; a no-op when nothing changed.
     pub async fn mcp_apply_settings(&self) -> Result<()> {
+        if !self.mcp_server {
+            return Ok(());
+        }
         self.mcp_apply_server().await?;
         self.mcp_nudge_wakes();
         self.mcp_tunnel_apply().await
@@ -160,10 +173,12 @@ impl Core {
         let app = Router::new()
             .route("/mcp", any(handle_header_auth))
             .route("/mcp/{token}", any(handle_path_auth))
+            // A 25 MB attachment in base64, and room for the rest.
+            .layer(axum::extract::DefaultBodyLimit::max(36 * 1024 * 1024))
             .with_state(ctx);
         let (tx, rx) = oneshot::channel::<()>();
         let mcp = self.mcp.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             let served = axum::serve(listener, app)
                 .with_graceful_shutdown(async {
                     let _ = rx.await;
@@ -211,11 +226,13 @@ impl Core {
         if let Some(t) = self.mcp.token.lock().unwrap().clone() {
             return Ok(t);
         }
-        let token = match credentials::load_async(0, Slot::McpToken).await {
+        let token = match self.credentials().load_async(0, Slot::McpToken).await {
             Ok(t) if !t.is_empty() => t,
             _ => {
                 let t = new_token();
-                credentials::store_async(0, Slot::McpToken, t.clone()).await?;
+                self.credentials()
+                    .store_async(0, Slot::McpToken, t.clone())
+                    .await?;
                 t
             }
         };
@@ -227,7 +244,9 @@ impl Core {
     /// working until it is added again.
     pub async fn mcp_regenerate_token(&self) -> Result<String> {
         let token = new_token();
-        credentials::store_async(0, Slot::McpToken, token.clone()).await?;
+        self.credentials()
+            .store_async(0, Slot::McpToken, token.clone())
+            .await?;
         *self.mcp.token.lock().unwrap() = Some(token.clone());
         // Restart so the running server checks the new token.
         if let Some(r) = self.mcp.running.lock().await.take() {

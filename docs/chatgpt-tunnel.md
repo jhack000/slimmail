@@ -23,7 +23,7 @@ for apps on your computer: neither set changes the other.
 | Switch | Lets ChatGPT |
 |---|---|
 | **Search and read mail** | Search and read mail, threads, contacts and labels. The other switches need this one |
-| **Write drafts** | Create, update and delete drafts, and draft replies. Not drafts already waiting to be sent, unless **Send mail** is on |
+| **Write drafts** | Create, update and delete drafts, draft replies, and attach files that ChatGPT made or that came with another email, never files from your computer. Not drafts already waiting to be sent, unless **Send mail** is on |
 | **Organize mail** | Archive, trash, label, move, snooze, star and mark as read |
 | **Permanently delete** | Irreversibly delete messages already in Trash. Needs **Organize mail** |
 | **Manage calendar** | See and change your calendars and answer invitations. Emailing attendees needs **Send mail** |

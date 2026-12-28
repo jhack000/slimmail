@@ -188,6 +188,14 @@ export function McpSection({ settings }: { settings: Settings }) {
                 onChange={(mcpAllowDrafts) => void save({ mcpAllowDrafts })}
               />
             </SettingRow>
+            <SettingRow label={t("settings:mcp.allowFiles")} hint={t("settings:mcp.allowFilesHint")}>
+              <Toggle
+                label={t("settings:mcp.allowFiles")}
+                checked={settings.mcpAllowFiles}
+                disabled={!settings.mcpAllowDrafts}
+                onChange={(mcpAllowFiles) => void save({ mcpAllowFiles })}
+              />
+            </SettingRow>
             <SettingRow label={t("settings:mcp.allowActions")} hint={t("settings:mcp.allowActionsHint")}>
               <Toggle
                 label={t("settings:mcp.allowActions")}

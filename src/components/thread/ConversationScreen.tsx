@@ -551,6 +551,7 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
               </span>
             )}
             <HeaderAction icon="reply" command="reply" label={t("commands:title.reply")} onBefore={targetLatest} />
+            <HeaderAction icon="replyAll" command="reply-all" label={t("commands:title.replyAll")} onBefore={targetLatest} />
             <HeaderAction icon="check" command="mark-done" label={t("common:action.done")} />
             <HeaderAction icon="clock" command="snooze" label={t("common:action.snooze")} />
             <HeaderAction icon="chevronUp" command="prev-thread" label={t("commands:title.prevThread")} />
@@ -579,9 +580,9 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
                 expanded={isExpanded(m.id, m.isRead)}
                 onEditDraft={
                   m.isDraft && m.sendState !== "accepted"
-                    ? () => openConversationDraft({
+                    ? (copy) => openConversationDraft({
                       draftId: m.id,
-                      copy: m.sendState === "unconfirmed",
+                      copy: copy || m.sendState === "unconfirmed" || m.sendState === "may_still_send",
                       messages: data.messages,
                     })
                     : undefined

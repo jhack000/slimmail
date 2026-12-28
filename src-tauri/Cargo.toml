@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/comail-core"]
+members = ["crates/comail-api", "crates/comail-core", "crates/comail-protocol"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
@@ -12,7 +12,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 [package]
 name = "comail"
-version = "0.2.71"
+version = "0.2.75"
 description = "Comail - a fast, offline-first, keyboard-driven email client"
 authors = ["hello@deanoss.com"]
 license = "AGPL-3.0-only"
@@ -26,8 +26,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+comail-api = { path = "crates/comail-api", features = ["client"] }
 comail-core = { path = "crates/comail-core" }
-tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
+tauri = { version = "2.13", features = ["tray-icon", "macos-private-api", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"

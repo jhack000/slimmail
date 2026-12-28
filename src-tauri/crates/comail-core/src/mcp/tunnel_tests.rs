@@ -292,6 +292,7 @@ mod running {
         assert_eq!(
             names,
             [
+                "attach_to_draft",
                 "confirm_wakeups",
                 "create_draft",
                 "create_reply_draft",
