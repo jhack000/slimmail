@@ -5,6 +5,9 @@ import type { ReactNode } from "react";
  * keeps every glyph the same visual weight: 2 at ≤13px, 1.75 above.
  */
 const PATHS = {
+  reply: <path d="M9 17l-5-5 5-5M20 18v-2a4 4 0 0 0-4-4H4" />,
+  replyAll: <path d="M7 17l-5-5 5-5M12 17l-5-5 5-5M22 18v-2a4 4 0 0 0-4-4H7" />,
+  forward: <path d="M15 17l5-5-5-5M4 18v-2a4 4 0 0 1 4-4h12" />,
   chevronLeft: <path d="M15 18l-6-6 6-6" />,
   chevronRight: <path d="M9 18l6-6-6-6" />,
   chevronDown: <path d="M6 9l6 6 6-6" />,

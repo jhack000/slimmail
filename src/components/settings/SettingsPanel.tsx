@@ -1700,7 +1700,7 @@ export function SettingsPanel() {
           <div className="shrink-0 border-b border-hairline px-3 py-2.5">{search}</div>
           <div className="min-h-0 flex-1 overflow-y-auto p-3">{sideNav}</div>
         </aside>
-        <div ref={content} className="min-h-0 min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+        <div ref={content} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div className="mx-auto max-w-[960px] px-4 py-5 sm:px-8 sm:py-7">
             {q !== "" ? searchResults : settingsContent}
           </div>

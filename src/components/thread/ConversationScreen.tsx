@@ -402,6 +402,14 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   };
   isExpandedRef.current = isExpanded;
 
+  // The classic Reply buttons answer the newest message. Hovering picks the
+  // target for the keys, and the pointer crosses other messages on its way to
+  // a button.
+  const replyTargetId = messages.filter((m) => !m.isDraft).slice(-1)[0]?.id;
+  const targetLatest = () => {
+    if (replyTargetId != null) selectMessage(replyTargetId);
+  };
+
   return (
     <div className={`co-fade-in relative flex min-h-0 flex-1 overflow-hidden ${beta ? st.screen : "bg-bg1"}`}>
       {/* Three panes keep the list in view beside the email: no way back
@@ -542,6 +550,7 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
                 {t("thread:positionOf", { pos: position + 1, total: visibleThreadIds.length })}
               </span>
             )}
+            <HeaderAction icon="reply" command="reply" label={t("commands:title.reply")} onBefore={targetLatest} />
             <HeaderAction icon="check" command="mark-done" label={t("common:action.done")} />
             <HeaderAction icon="clock" command="snooze" label={t("common:action.snooze")} />
             <HeaderAction icon="chevronUp" command="prev-thread" label={t("commands:title.prevThread")} />
@@ -587,6 +596,25 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
           ))}
         </div>
 
+        {/* Focus has its own command bar with Reply. */}
+        {!beta && !inlineComposer && replyTargetId != null && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {REPLY_ACTIONS.map(({ icon, command, titleKey }) => (
+              <Button
+                key={command}
+                icon={icon}
+                title={withShortcut(t(titleKey), hint(command))}
+                onClick={() => {
+                  targetLatest();
+                  runCommandById(command);
+                }}
+              >
+                {t(titleKey)}
+              </Button>
+            ))}
+          </div>
+        )}
+
         {inlineComposer && composer && (
           <InlineComposerAnchor>
             <Composer
@@ -605,7 +633,17 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
 
 /** A classic header icon button that runs a keyboard command, its shortcut
  *  in the tooltip. */
-function HeaderAction({ icon, command, label }: { icon: IconName; command: string; label: string }) {
+function HeaderAction({
+  icon,
+  command,
+  label,
+  onBefore,
+}: {
+  icon: IconName;
+  command: string;
+  label: string;
+  onBefore?: () => void;
+}) {
   const hint = useShortcutHint();
   return (
     <IconButton
@@ -613,12 +651,23 @@ function HeaderAction({ icon, command, label }: { icon: IconName; command: strin
       label={label}
       title={withShortcut(label, hint(command))}
       onClick={() => {
-        const cmd = getCommands().find((c) => c.id === command);
-        if (cmd) runAvailableCommand(cmd);
+        onBefore?.();
+        runCommandById(command);
       }}
     />
   );
 }
+
+function runCommandById(id: string) {
+  const cmd = getCommands().find((c) => c.id === id);
+  if (cmd) runAvailableCommand(cmd);
+}
+
+const REPLY_ACTIONS = [
+  { icon: "reply", command: "reply", titleKey: "commands:title.reply" },
+  { icon: "replyAll", command: "reply-all", titleKey: "commands:title.replyAll" },
+  { icon: "forward", command: "forward", titleKey: "commands:title.forward" },
+] as const;
 
 /** Scrolls the inline reply into view when it appears, and keeps it there
  *  while it settles (AI reply suggestions load a moment later and push the

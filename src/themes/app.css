@@ -131,6 +131,14 @@ body,
   height: 100%;
 }
 
+/* The window itself never scrolls, only panes inside it. Without this, a
+   visually hidden input below a pane's fold makes the page taller than the
+   window, and focusing it scrolls the whole app out of view. */
+#root {
+  position: relative;
+  overflow: clip;
+}
+
 body {
   background: var(--bg0);
   color: var(--text);

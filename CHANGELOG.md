@@ -9,6 +9,16 @@ Installers for every release are on the
 
 ## [Unreleased]
 
+### Added
+
+- **Reply buttons.** The classic layout shows Reply, Reply all and Forward under
+  an open email, and Reply at the top. They answer the newest message.
+
+### Fixed
+
+- The window no longer goes blank while you choose mail to import from
+  Thunderbird, or tick boxes in other long settings pages.
+
 ## [0.2.71] - 2026-12-26
 
 ### Changed
