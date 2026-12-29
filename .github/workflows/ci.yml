@@ -26,15 +26,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Everything that touches the app runs on Windows: this fork ships nothing else.
   lint-test:
     name: Lint & test
-    runs-on: windows-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf \
+            libssl-dev libdbus-1-dev build-essential curl wget file pkg-config
 
       - uses: pnpm/action-setup@v6
 
@@ -98,9 +102,33 @@ jobs:
         # the exception once they have moved.
         run: cargo audit --deny unsound --ignore RUSTSEC-2026-0724
 
-  tls-compat:
-    name: TLS compatibility
+  windows-check:
+    name: Windows app check
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Compile the app
+        shell: bash
+        run: |
+          mkdir -p build/dist && echo "<!doctype html>" > build/dist/index.html
+          cargo check --manifest-path src-tauri/Cargo.toml --workspace --locked
+
+  tls-compat:
+    name: TLS compatibility (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows only: this fork ships no macOS build.
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      COMAIL_NO_APPLE_INTELLIGENCE: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -108,6 +136,7 @@ jobs:
         with:
           workspaces: src-tauri
       - name: Test interrupted credential replacements
+        if: runner.os == 'Windows'
         working-directory: src-tauri
         run: cargo test -p comail-core --lib --locked accounts::credentials::chunks::tests
       - name: Test TLS upgrades and account certificate validation
@@ -118,3 +147,47 @@ jobs:
         env:
           COMAIL_TLS_INSECURE: "1"
         run: cargo test -p comail-core --test starttls --locked importing_an_expired_bridge_certificate_never_authorizes_credentials -- --exact
+
+  build-check:
+    name: Tauri build check (Linux)
+    runs-on: ubuntu-22.04
+    needs: lint-test
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf \
+            libssl-dev libdbus-1-dev build-essential curl wget file pkg-config
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # Full package to catch bundling breakage. deb exercises the same release
+      # build as appimage; skip appimage here to save minutes. Updater artifacts
+      # are disabled: signing them needs the private key, which this check job
+      # (and fork PRs) must not have — release.yml signs the real ones.
+      - name: Build (deb)
+        run: pnpm tauri build --bundles deb --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Verify offline search from the Debian package
+        run: |
+          dpkg-deb --extract src-tauri/target/release/bundle/deb/*.deb "$RUNNER_TEMP/comail-package"
+          COMAIL_RESOURCE_DIR="$RUNNER_TEMP/comail-package/usr/lib/Slim Email" \
+            cargo test --release --locked --manifest-path src-tauri/Cargo.toml -p comail-core --lib packaged_model_works_offline -- --ignored

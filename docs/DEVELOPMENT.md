@@ -119,24 +119,29 @@ serves updates once it is published (a draft or prerelease will not).
 
 GitHub Actions (`.github/workflows/`):
 
-- `ci.yml` runs on every push and PR to `master`, on Windows: typecheck,
-  frontend tests, `cargo fmt --check`, `cargo clippy`, the Rust tests and the TLS
-  checks. A separate job audits the packages for known security holes.
-- `release.yml` runs on a `v*.*.*` tag. It waits until `ci.yml` has passed for
-  that commit, so push it to `master` before tagging. Then it builds the Windows
-  installer and publishes it with the signed updater manifest (`latest.json`).
-- `test-build.yml` runs on `test-build/**` branches and makes an installer that
-  can sit beside the real app. It releases nothing.
-- Only a short list of outside actions is allowed in this repository
-  (Settings > Actions > General). A workflow that uses any other fails to start.
+- `ci.yml` runs on every push and PR to `master`: `pnpm typecheck`, `cargo fmt
+  --check`, `cargo clippy`, `cargo test -p comail-core` (the IMAP and SMTP e2e
+  tests are env-gated and auto-skip), and a full Linux `tauri build` to catch
+  packaging breakage.
+- `release.yml` runs on a `v*.*.*` tag: it builds installers for all three
+  desktop platforms in a matrix and assembles a GitHub Release with the assets
+  and the signed updater manifest attached. Once every build is done, a last
+  job rebuilds the manifest (`latest.json`) from each installer's `.sig` file
+  (`scripts/updater-manifest.mjs`), so builds that finish together can't drop
+  each other's entries.
+  - Linux x64: `.deb`, `.AppImage`
+  - macOS universal: `.dmg`
+  - Windows x64: NSIS setup `.exe`
+- `check-signing.yml` is a manual ~30s sanity check for the macOS code-signing
+  secrets; run it after touching the `APPLE_*` secrets, before cutting a tag.
+  See [src-tauri/CODESIGNING.md](../src-tauri/CODESIGNING.md).
 
 ### This fork
 
 - The updater and notices use `jhack000/slimmail` only, with the fork's own
   signing key. Losing that private key means installed apps can no longer
   update themselves, so keep a backup of it.
-- Every workflow is Windows only, apart from small helper jobs that never touch
-  the app.
+- `release.yml` builds Windows only.
 - Migrations 069 (`069_mcp_events.sql`) and 070 (`070_imported_mail.sql`)
   belong to this fork. When merging a release from the original project, keep
   them where they are and add their new
