@@ -124,7 +124,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Windows only: this fork ships no macOS build.
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       COMAIL_NO_APPLE_INTELLIGENCE: "1"
