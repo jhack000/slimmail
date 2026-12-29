@@ -90,9 +90,10 @@ jobs:
           node-version: 24
       - name: JavaScript packages
         run: pnpm audit
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
-        with:
-          tool: cargo-audit
+      # Built from crates.io: this repository allows only a short list of actions.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
       - name: Rust libraries
         if: always()
         working-directory: src-tauri
